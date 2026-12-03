@@ -1,12 +1,35 @@
-"""Per (mask, channel, frame) regionprops measurement engine."""
+"""Per (mask, channel, frame) regionprops measurement engine.
 
+3D update (Module 3): a label frame can now be a (Z, Y, X) volume instead
+of a (Y, X) image. It is measured against (Z, Y, X) image volumes with the
+same intensity formulas as in 2D. The centroid is reported as (z, y, x);
+the Z centroid is written to the ``ZMorphology`` columns. Perimeter,
+orientation and eccentricity exist only in 2D, so they stay empty for
+volumes. The axis lengths of a volume count one Z plane as `z_scale`
+pixels (the Z step in pixels); the voxel count, centroid and intensities
+do not use it. A channel whose frame has another shape than the labels
+(another number of planes, a 2D frame against a volume, or a volume
+against 2D masks in a 3D dataset) is skipped, with one warning per
+channel. 2D data is measured as before.
+Four values exist only for volumes: the volume in cubic micrometres, the
+sphericity (1 for a perfect ball, lower for flat or elongated objects),
+the number of Z planes the object spans, and whether it touches the first
+or last plane. They are stored in ``FrameMeasurements.extra``.
+"""
+
+import logging
 from dataclasses import dataclass
 
 import numpy as np
 from scipy.ndimage import find_objects
-from skimage.measure import regionprops_table
+from skimage.measure import (
+    marching_cubes,
+    mesh_surface_area,
+    regionprops_table,
+)
 
 from SECQUOIA.config import FEATURES
+from SECQUOIA.core import zstack
 from SECQUOIA.core.quantification.image_layers import (
     ImageLayer,
     _ensure_int_labels,
@@ -21,6 +44,8 @@ from SECQUOIA.core.quantification.naming import (
 )
 from SECQUOIA.core.quantification.progress import ProgressReporter
 
+LOG = logging.getLogger(__name__)
+
 # Regionprops properties measured once per (mask, frame); channel independent.
 SHAPE_PROPERTIES = (
     "centroid",
@@ -31,6 +56,18 @@ SHAPE_PROPERTIES = (
     "label",
     "axis_major_length",
     "axis_minor_length",
+)
+
+# Shape properties for (Z, Y, X) volumes: no perimeter, orientation or
+# eccentricity. "bbox" and "image" are used by the 3D-only values.
+SHAPE_PROPERTIES_3D = (
+    "centroid",
+    "area",
+    "label",
+    "axis_major_length",
+    "axis_minor_length",
+    "bbox",
+    "image",
 )
 
 # Regionprops properties measured against the intensity image. One
@@ -71,6 +108,8 @@ class FrameMeasurements:
     y: np.ndarray
     shape: dict[str, np.ndarray | None]
     intensity: list[dict[str, np.ndarray | None]]
+    z: np.ndarray | None = None
+    extra: dict[str, np.ndarray] | None = None
 
     def select(self, keep: np.ndarray) -> "FrameMeasurements":
         """Return a copy restricted to the objects flagged in `keep`."""
@@ -87,6 +126,12 @@ class FrameMeasurements:
                 {k: _sub(v) for k, v in layer.items()}
                 for layer in self.intensity
             ],
+            z=_sub(self.z),
+            extra=(
+                None
+                if self.extra is None
+                else {k: v[keep] for k, v in self.extra.items()}
+            ),
         )
 
 
@@ -108,7 +153,10 @@ def _stack_intensity_images(images: list[np.ndarray]) -> np.ndarray | None:
 
 def _regionprops_for_frame(labels, intensity_stack):
     """Run regionprops once for one (mask, frame)."""
-    properties = list(SHAPE_PROPERTIES)
+    shape_properties = (
+        SHAPE_PROPERTIES_3D if labels.ndim == 3 else SHAPE_PROPERTIES
+    )
+    properties = list(shape_properties)
     if intensity_stack is None:
         props = regionprops_table(labels, properties=properties)
     else:
@@ -159,16 +207,22 @@ def _measurements_from_props(props: dict, n_layers: int) -> FrameMeasurements:
     """Convert one multichannel regionprops dict into a `FrameMeasurements`."""
     label_ids = np.asarray(props["label"], dtype=int)
     zeros = np.zeros_like(label_ids)
-    ys = (
-        np.rint(props["centroid-0"]).astype(int)
-        if "centroid-0" in props
-        else zeros
-    )
-    xs = (
-        np.rint(props["centroid-1"]).astype(int)
-        if "centroid-1" in props
-        else zeros
-    )
+    zs = None
+    if "centroid-2" in props:
+        zs = np.asarray(props["centroid-0"], dtype=float)
+        ys = np.rint(props["centroid-1"]).astype(int)
+        xs = np.rint(props["centroid-2"]).astype(int)
+    else:
+        ys = (
+            np.rint(props["centroid-0"]).astype(int)
+            if "centroid-0" in props
+            else zeros
+        )
+        xs = (
+            np.rint(props["centroid-1"]).astype(int)
+            if "centroid-1" in props
+            else zeros
+        )
 
     shape = {
         prefix: _float_array(props, key)
@@ -180,6 +234,7 @@ def _measurements_from_props(props: dict, n_layers: int) -> FrameMeasurements:
         label_ids=label_ids,
         x=xs,
         y=ys,
+        z=zs,
         shape=shape,
         intensity=[
             _layer_intensity(props, layer, areas) for layer in range(n_layers)
@@ -187,43 +242,133 @@ def _measurements_from_props(props: dict, n_layers: int) -> FrameMeasurements:
     )
 
 
-def measure_frame(labels2d, layer_images: list) -> FrameMeasurements | None:
-    """Measure every object of one frame against every image layer."""
+def _sphericity(mask: np.ndarray, z_scale: float) -> float:
+    """Return the sphericity of one object, or NaN if it cannot be meshed.
+
+    Sphericity is pi^(1/3) (6V)^(2/3) / A, with V the volume in voxels
+    times `z_scale` and A the surface area of the marching-cubes mesh of
+    the mask. It is about 1 for a ball and lower for flat or elongated
+    objects. The computed value is kept even when above 1: the mesh of a
+    very small object is smaller than its voxel volume suggests (a single
+    voxel gives about 2.79), so such objects can exceed 1. On voxel data
+    the value is also biased low by the staircase surface and depends on
+    the Z step (a 4x5x5 um ellipsoid gives about 0.81 at a 2 um step,
+    against about 0.99 analytically), so compare values only between
+    acquisitions with the same settings.
+    """
+    padded = np.pad(mask, 1)
+    try:
+        verts, faces, _, _ = marching_cubes(
+            padded, 0.5, spacing=(z_scale, 1.0, 1.0)
+        )
+    except (ValueError, RuntimeError):
+        return float("nan")
+    area = mesh_surface_area(verts, faces)
+    if area == 0:
+        return float("nan")
+    volume = float(mask.sum()) * z_scale
+    return float(np.pi ** (1 / 3) * (6 * volume) ** (2 / 3) / area)
+
+
+def _three_d_extras(
+    props: dict,
+    n_planes: int,
+    z_scale: float,
+    voxel_um3: float | None,
+) -> dict[str, np.ndarray]:
+    """Return the four 3D-only values of every object of one frame."""
+    area = np.asarray(props["area"], dtype=float)
+    z_start = np.asarray(props["bbox-0"], dtype=float)
+    z_stop = np.asarray(props["bbox-3"], dtype=float)
+    volume = (
+        np.full_like(area, np.nan) if voxel_um3 is None else area * voxel_um3
+    )
+    return {
+        "VolumeMorphology": volume,
+        "SphericityMorphology": np.array(
+            [_sphericity(image, z_scale) for image in props["image"]],
+            dtype=float,
+        ),
+        "ZExtentMorphology": z_stop - z_start,
+        "TouchesZEdge": ((z_start == 0) | (z_stop == n_planes)).astype(float),
+    }
+
+
+def measure_frame(
+    labels,
+    layer_images: list,
+    *,
+    z_scale: float = 1.0,
+    voxel_um3: float | None = None,
+) -> FrameMeasurements | None:
+    """Measure every object of one (2D or 3D) frame against every layer.
+
+    `z_scale` (Z step in pixels) and `voxel_um3` (voxel volume, or None
+    when the units are unknown) describe the 3D geometry; they are used
+    for the 3D-only values stored in `extra`. In 3D the axis lengths are
+    measured with one plane worth `z_scale` pixels.
+    """
     props = _regionprops_for_frame(
-        labels2d, _stack_intensity_images(layer_images)
+        labels, _stack_intensity_images(layer_images)
     )
     if props is None:
         return None
-    return _measurements_from_props(props, len(layer_images))
+    measurements = _measurements_from_props(props, len(layer_images))
+    if labels.ndim == 3:
+        scaled = regionprops_table(
+            labels,
+            properties=["axis_major_length", "axis_minor_length"],
+            spacing=(z_scale, 1.0, 1.0),
+        )
+        measurements.shape["AxisMajorLength"] = scaled["axis_major_length"]
+        measurements.shape["AxisMinorLength"] = scaled["axis_minor_length"]
+        measurements.extra = _three_d_extras(
+            props, labels.shape[0], z_scale, voxel_um3
+        )
+    return measurements
 
 
 def measure_single_object(
-    labels2d, layer_images: list, label_id: int
+    labels,
+    layer_images: list,
+    label_id: int,
+    *,
+    z_scale: float = 1.0,
+    voxel_um3: float | None = None,
 ) -> FrameMeasurements | None:
     """Measure exactly one label, without touching the rest of the frame."""
     label_id = int(label_id)
-    if label_id <= 0 or labels2d is None:
+    if label_id <= 0 or labels is None:
         return None
 
-    boxes = find_objects(labels2d, max_label=label_id)
+    boxes = find_objects(labels, max_label=label_id)
     if len(boxes) < label_id:
         return None
     box = boxes[label_id - 1]
     if box is None:
         return None
 
-    rows, cols = box
     labels_crop = np.where(
-        labels2d[box] == label_id, np.int32(label_id), np.int32(0)
+        labels[box] == label_id, np.int32(label_id), np.int32(0)
     )
     measurements = measure_frame(
-        labels_crop, [img[box] for img in layer_images]
+        labels_crop,
+        [img[box] for img in layer_images],
+        z_scale=z_scale,
+        voxel_um3=voxel_um3,
     )
     if measurements is None:
         return None
 
-    measurements.y = measurements.y + rows.start
-    measurements.x = measurements.x + cols.start
+    measurements.y = measurements.y + box[-2].start
+    measurements.x = measurements.x + box[-1].start
+    if measurements.z is not None:
+        measurements.z = measurements.z + box[0].start
+    if measurements.extra is not None:
+        measurements.extra["TouchesZEdge"] = np.full(
+            len(measurements.label_ids),
+            float(box[0].start == 0 or box[0].stop == labels.shape[0]),
+        )
     return measurements
 
 
@@ -261,6 +406,10 @@ def _rows_from_measurements(
         for prefix, values in measurements.shape.items()
         if values is not None
     ]
+    extra_writes = [
+        (f"{prefix}M{mask_idx}", values)
+        for prefix, values in (measurements.extra or {}).items()
+    ]
     intensity_writes = [
         (columns[metric], values)
         for columns, layer in zip(
@@ -282,6 +431,11 @@ def _rows_from_measurements(
             lab_col: int(label_id),
             "__mask_idx__": mask_idx,
         }
+        if measurements.z is not None:
+            row["ZMorphology"] = float(measurements.z[k])
+            row[f"ZMorphologyM{mask_idx}"] = float(measurements.z[k])
+        for column, values in extra_writes:
+            row[column] = float(values[k])
         for column, values in shape_writes:
             row[column] = float(values[k])
         for column, values in intensity_writes:
@@ -296,8 +450,20 @@ def _active_layers_at(
     t: int,
     layer_frames: list[int],
     layer_flags: list,
+    labels_shape: tuple | None = None,
+    dataset_3d: bool = False,
+    warned: set | None = None,
 ) -> tuple[list[int], list[np.ndarray]]:
-    """Which layers have a usable frame at `t`, and their 2-D images."""
+    """Which layers have a usable frame at `t`, and their images.
+
+    When the labels are 3D or the dataset is 3D (`dataset_3d`), a layer
+    whose frame shape differs from `labels_shape` (including a 2D frame
+    against a volume) is skipped; its channel is named once in `warned`.
+    Otherwise the frame is read as a 2D image.
+    """
+    check_shape = dataset_3d or (
+        labels_shape is not None and len(labels_shape) == 3
+    )
     active_idx: list[int] = []
     images: list[np.ndarray] = []
 
@@ -306,8 +472,26 @@ def _active_layers_at(
             continue
         if not _is_frame_present(layer_flags[i], t, layer_frames[i]):
             continue
-        image = _as_2d_image(layer.stack[t])
+        image = layer.stack[t]
+        if check_shape:
+            mismatch = image is not None and np.shape(image) != tuple(
+                labels_shape
+            )
+        else:
+            image = _as_2d_image(image)
+            mismatch = False
         if image is None:
+            continue
+        if mismatch:
+            if warned is not None and layer.channel not in warned:
+                warned.add(layer.channel)
+                LOG.warning(
+                    "[3D] Channel %s: image volume %s differs from "
+                    "the mask volume %s. Skipping this channel.",
+                    layer.channel,
+                    image.shape,
+                    tuple(labels_shape),
+                )
             continue
         active_idx.append(i)
         images.append(image)
@@ -333,6 +517,8 @@ def measure_objects(
         _presence_flags(main_window, layer.channel) for layer in layers
     ]
     rows: list[dict] = []
+    geometry = zstack.measurement_geometry(main_window)
+    warned_channels: set = set()
 
     for mask_idx, raw_stack in label_entries:
         label_stack = _ensure_int_labels(raw_stack)
@@ -358,7 +544,7 @@ def measure_objects(
         for t in range(n_frames):
             try:
                 labels = label_stack[t]
-                if labels is None or labels.ndim != 2:
+                if labels is None or labels.ndim not in (2, 3):
                     continue
 
                 active_idx, images = _active_layers_at(
@@ -366,9 +552,12 @@ def measure_objects(
                     t=t,
                     layer_frames=layer_frames,
                     layer_flags=layer_flags,
+                    labels_shape=labels.shape,
+                    dataset_3d=bool(geometry),
+                    warned=warned_channels,
                 )
 
-                measurements = measure_frame(labels, images)
+                measurements = measure_frame(labels, images, **geometry)
                 if measurements is None:
                     continue
 

@@ -4,6 +4,11 @@
 measures per (mask, channel, frame) regionprops (``measure``), matches the
 resulting objects onto existing tracks by nearest neighbour (``matching``),
 and attaches lineage displacement metrics (``lineage``).
+
+3D update (Module 3): for 3D data the perimeter, eccentricity and
+orientation only exist for flat (2D) shapes. ``quantify`` therefore leaves
+those columns empty (NaN) instead of 0, so plots and outlier rules ignore
+them. 2D data keeps its values.
 """
 
 import logging
@@ -33,6 +38,7 @@ from SECQUOIA.core.quantification.matching import (
     zero_fill_present_frames,
 )
 from SECQUOIA.core.quantification.measure import (
+    SHAPE_PROP_TO_PREFIX,
     measure_objects,
     measure_single_object,
     sum_intensity,
@@ -197,6 +203,23 @@ def _merge_objects_into_tracks(
     )
 
 
+_TWO_D_ONLY_PROPS = ("perimeter", "eccentricity", "orientation")
+
+
+def _clear_two_d_only_columns(
+    merged_df: pd.DataFrame, objects_df: pd.DataFrame, mask_indices
+) -> pd.DataFrame:
+    """Set the 2D-only shape columns to NaN when the objects are 3D."""
+    if "ZMorphology" not in objects_df.columns:
+        return merged_df
+    for prefix in (SHAPE_PROP_TO_PREFIX[p] for p in _TWO_D_ONLY_PROPS):
+        for mask_idx in mask_indices:
+            column = f"{prefix}M{mask_idx}"
+            if column in merged_df.columns:
+                merged_df[column] = float("nan")
+    return merged_df
+
+
 def _replace_position_rows(
     main_window, merged_df: pd.DataFrame, position
 ) -> None:
@@ -298,6 +321,8 @@ def quantify(
             match_strategy=match_strategy,
             progress=progress,
         )
+
+    merged_df = _clear_two_d_only_columns(merged_df, objects_df, mask_indices)
 
     # 3 Finalise
     _replace_position_rows(main_window, merged_df, position)
