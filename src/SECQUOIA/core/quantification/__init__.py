@@ -9,12 +9,20 @@ and attaches lineage displacement metrics (``lineage``).
 orientation only exist for flat (2D) shapes. ``quantify`` therefore leaves
 those columns empty (NaN) instead of 0, so plots and outlier rules ignore
 them. 2D data keeps its values.
+
+3D update (Module 4): each track row gets its 0-based plane (``ZMorphology``,
+from its ``ZIndex``; a missing column means plane 1). Matching uses the label
+under the track point (direct hit) and 3D distances, and the 3D columns of
+the matched object are copied onto the track row. ``quantify`` measures 3D
+data only when the Z step and the pixel size are known: otherwise it logs
+which environment variable to set and measures nothing.
 """
 
 import logging
 
 import pandas as pd
 
+from SECQUOIA.core import zstack
 from SECQUOIA.core.project_state import save_position_measurements
 from SECQUOIA.core.quantification.columns import (
     drop_stale_measurement_columns,
@@ -73,6 +81,20 @@ LOG = logging.getLogger(__name__)
 
 # Number of post processing stages reported to `progress_cb` after measuring.
 POST_PROCESSING_STEPS = 8
+
+
+def _missing_3d_units(main_window) -> list[str]:
+    """Environment variables to set before 3D data can be measured ([] for 2D)."""
+    if not zstack.is_3d(main_window):
+        return []
+    missing = []
+    if zstack.z_step_um(main_window) is None:
+        missing.append(f"{zstack.Z_STEP_ENV} (Z step in um)")
+    if zstack.pixel_size_um(main_window) is None:
+        missing.append(
+            f"{zstack.PIXEL_SIZE_ENV} (pixel size in um, as TATexp.xml has none)"
+        )
+    return missing
 
 
 def _position_has_identifications(main_window, position, id_col: str) -> bool:
@@ -165,6 +187,7 @@ def _merge_objects_into_tracks(
     one_to_one: bool,
     match_strategy: str,
     progress: ProgressReporter,
+    label_entries=None,
 ) -> pd.DataFrame:
     """Return the rows of `position` with the object measurements attached."""
     main_window.track_df = _ensure_consistent_types(main_window.track_df)
@@ -185,6 +208,17 @@ def _merge_objects_into_tracks(
     merged_df = _prepare_track_columns(
         merged_df, objects_df, mask_indices, naming
     )
+    three_d_args = {}
+    if "ZMorphology" in objects_df.columns:
+        # A missing ZIndex column means every point is on plane 1.
+        numbers = merged_df.get("ZIndex", pd.Series(1, index=merged_df.index))
+        merged_df["ZMorphology"] = zstack.plane_index(
+            numbers.to_numpy(dtype=float), main_window.z_values
+        )
+        three_d_args = {
+            "z_scale": zstack.z_scale(main_window),
+            "label_stacks": dict(label_entries or []),
+        }
     merged_df = assign_objects_to_tracks(
         merged_df,
         objects_df,
@@ -193,6 +227,7 @@ def _merge_objects_into_tracks(
         max_pixel_distance=max_pixel_distance,
         one_to_one=one_to_one,
         strategy=match_strategy,
+        **three_d_args,
     )
     merged_df = _resolve_column_conflicts(merged_df)
     merged_df = merged_df.drop(columns=[CLOSE_MASK_FLAG], errors="ignore")
@@ -268,6 +303,15 @@ def quantify(
         LOG.error("No label stacks found in `%s`. Aborting.", label_src_attr)
         return
 
+    missing_units = _missing_3d_units(main_window)
+    if missing_units:
+        LOG.error(
+            "3D data: environment variable(s) missing: %s. Set them, then "
+            "measure again. Nothing was measured.",
+            "; ".join(missing_units),
+        )
+        return
+
     mask_indices = sorted(mask_idx for mask_idx, _ in label_entries)
     if max_pixel_distance is None:
         max_pixel_distance = main_window.threshold
@@ -320,6 +364,7 @@ def quantify(
             one_to_one=one_to_one,
             match_strategy=match_strategy,
             progress=progress,
+            label_entries=label_entries,
         )
 
     merged_df = _clear_two_d_only_columns(merged_df, objects_df, mask_indices)

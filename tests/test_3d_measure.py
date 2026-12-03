@@ -321,8 +321,8 @@ def test_quantify_3d_leaves_2d_only_columns_empty(
 ):
     """After quantify() on 3D data the perimeter, eccentricity and
     orientation columns are empty, while 2D data keeps its values."""
-    monkeypatch.delenv(Z_STEP_ENV, raising=False)
-    monkeypatch.delenv(PIXEL_SIZE_ENV, raising=False)
+    monkeypatch.setenv(Z_STEP_ENV, "2")
+    monkeypatch.setenv(PIXEL_SIZE_ENV, "0.325")
     main_window = make_fake_main_window(tmp_path / "3d")
     image = np.zeros((2, 3, 10, 10), dtype=np.float32)
     image[0, :, 2:5, 2:5] = 10

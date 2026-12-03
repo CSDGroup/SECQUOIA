@@ -1,4 +1,16 @@
-"""Nearest neighbour matching of measured objects onto existing tracks."""
+"""Nearest neighbour matching of measured objects onto existing tracks.
+
+3D update (Module 4): distances accept a Z column and are measured in pixels
+as sqrt(dx^2 + dy^2 + (z_scale * dz)^2). `axis_scale` (one factor per
+coordinate column, for example ``(1, 1, z_scale)``) is accepted by
+`greedy_nearest_assign()` and `second_nearest_within()`; without it the 2D
+code runs unchanged. `lookup_labels_at_points()` reads the label under each
+track point in its own plane. `assign_with_direct_hits()` lets a track that
+lies inside an object keep it, then matches the other tracks by distance.
+`assign_objects_to_tracks()` takes `z_scale` and `label_stacks`: with a
+``ZMorphology`` column on both tables it matches in 3D (direct hits first)
+and copies the 3D columns of each matched object onto its track row.
+"""
 
 import logging
 import os
@@ -6,7 +18,9 @@ import os
 import numpy as np
 import pandas as pd
 from scipy.optimize import linear_sum_assignment
+from scipy.spatial.distance import cdist
 
+from SECQUOIA.core import zstack
 from SECQUOIA.core.quantification.naming import (
     FeatureNaming,
     alt_distance_column,
@@ -57,13 +71,24 @@ GEOMETRY_PREFIXES = (
 
 
 def _distance_matrix(
-    tracks_xy: np.ndarray, objects_xy: np.ndarray
+    tracks_xy: np.ndarray, objects_xy: np.ndarray, axis_scale=None
 ) -> np.ndarray:
-    """Euclidean distances, one row per track and one column per object."""
-    return np.hypot(
-        tracks_xy[:, [0]] - objects_xy[:, 0][None, :],
-        tracks_xy[:, [1]] - objects_xy[:, 1][None, :],
-    )
+    """Euclidean distances in pixels, one row per track and one column per object.
+
+    Without `axis_scale` only the first two columns (x, y) are used. With it,
+    every column is multiplied by its factor first, so a Z column with factor
+    z_scale gives sqrt(dx^2 + dy^2 + (z_scale * dz)^2). A NaN distance
+    (a point without a depth) becomes inf, so it never matches.
+    """
+    if axis_scale is None:
+        return np.hypot(
+            tracks_xy[:, [0]] - objects_xy[:, 0][None, :],
+            tracks_xy[:, [1]] - objects_xy[:, 1][None, :],
+        )
+    scale = np.asarray(axis_scale, dtype=float)
+    distances = cdist(tracks_xy * scale, objects_xy * scale)
+    distances[np.isnan(distances)] = np.inf
+    return distances
 
 
 def _sorted_pairs_assign(
@@ -125,8 +150,12 @@ def greedy_nearest_assign(
     *,
     one_to_one: bool = True,
     strategy: str = DEFAULT_MATCH_STRATEGY,
+    axis_scale=None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Assign each track to its nearest object within `max_dist`.
+
+    `axis_scale` is applied per coordinate column, so the inputs may carry a
+    Z column (see `_distance_matrix()`).
 
     Returns ``(object_index_per_track, distance_per_track)`` where an
     index of -1 and a distance of inf mean "unmatched". With
@@ -155,7 +184,7 @@ def greedy_nearest_assign(
     if n_tracks == 0 or n_objects == 0:
         return np.full(n_tracks, -1, dtype=int), np.full(n_tracks, np.inf)
 
-    distances = _distance_matrix(tracks_xy, objects_xy)
+    distances = _distance_matrix(tracks_xy, objects_xy, axis_scale)
     nearest_idx = np.argmin(distances, axis=1)
     nearest_dist = distances[np.arange(n_tracks), nearest_idx]
 
@@ -206,8 +235,13 @@ def second_nearest_within(
     objects_xy: np.ndarray,
     assigned_idx: np.ndarray,
     max_dist: float,
+    *,
+    axis_scale=None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Nearest object other than the assigned one, within `max_dist`.
+
+    `axis_scale` is applied per coordinate column, so the inputs may carry a
+    Z column (see `_distance_matrix()`).
 
     `assigned_idx` holds the assigned object per track (-1 when the track
     is unmatched, in which case nothing is excluded). Objects claimed by
@@ -220,7 +254,7 @@ def second_nearest_within(
     if n_tracks == 0 or n_objects == 0:
         return np.full(n_tracks, -1, dtype=int), np.full(n_tracks, np.inf)
 
-    distances = _distance_matrix(tracks_xy, objects_xy)
+    distances = _distance_matrix(tracks_xy, objects_xy, axis_scale)
     assigned_idx = np.asarray(assigned_idx, dtype=int)
     has_assigned = assigned_idx >= 0
     distances[np.flatnonzero(has_assigned), assigned_idx[has_assigned]] = (
@@ -236,6 +270,87 @@ def second_nearest_within(
     return candidate_idx, candidate_dist
 
 
+def lookup_labels_at_points(
+    label_volume: np.ndarray, points_zyx: np.ndarray
+) -> np.ndarray:
+    """Label under each (z, y, x) point of a (Z, Y, X) label volume.
+
+    Coordinates are rounded to the nearest voxel. A point outside the volume
+    or with a NaN coordinate gets label 0. Returns int64 labels.
+    """
+    points = np.asarray(points_zyx, dtype=float).reshape(-1, 3)
+    labels = np.zeros(points.shape[0], dtype=np.int64)
+    valid = np.isfinite(points).all(axis=1)
+    voxels = np.rint(points[valid]).astype(np.int64)
+    inside = np.all((voxels >= 0) & (voxels < label_volume.shape), axis=1)
+    z, y, x = voxels[inside].T
+    found = np.zeros(len(voxels), dtype=np.int64)
+    found[inside] = label_volume[z, y, x]
+    labels[valid] = found
+    return labels
+
+
+def assign_with_direct_hits(
+    tracks_xy: np.ndarray,
+    objects_xy: np.ndarray,
+    direct_idx: np.ndarray,
+    max_dist: float,
+    *,
+    one_to_one: bool = True,
+    strategy: str = DEFAULT_MATCH_STRATEGY,
+    axis_scale=None,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Like `greedy_nearest_assign()`, but a track inside an object keeps it.
+
+    `direct_idx` holds, per track, the index of the object the track point
+    lies in, or -1 when it lies in none. A direct hit is kept even when the
+    object's centroid is farther than `max_dist`; the distance returned is
+    the real distance. With `one_to_one`, when several tracks hit the same
+    object the closest keeps it. All other tracks are matched by distance
+    among the objects still free. Returns the same pair as
+    `greedy_nearest_assign()`.
+    """
+    n_tracks, n_objects = tracks_xy.shape[0], objects_xy.shape[0]
+    assigned = np.full(n_tracks, -1, dtype=int)
+    assigned_dist = np.full(n_tracks, np.inf)
+    if n_tracks == 0 or n_objects == 0:
+        return assigned, assigned_dist
+
+    distances = _distance_matrix(tracks_xy, objects_xy, axis_scale)
+    direct_idx = np.asarray(direct_idx, dtype=int)
+    hit_tracks = np.flatnonzero(direct_idx >= 0)
+    hit_dist = distances[hit_tracks, direct_idx[hit_tracks]]
+    taken: set[int] = set()
+    for k in np.argsort(hit_dist, kind="stable"):
+        track_i, object_j = int(hit_tracks[k]), int(direct_idx[hit_tracks[k]])
+        if one_to_one and object_j in taken:
+            continue
+        taken.add(object_j)
+        assigned[track_i] = object_j
+        assigned_dist[track_i] = hit_dist[k]
+
+    rest_tracks = np.flatnonzero(assigned < 0)
+    free_objects = (
+        np.setdiff1d(np.arange(n_objects), list(taken))
+        if one_to_one
+        else np.arange(n_objects)
+    )
+    if len(rest_tracks) and len(free_objects):
+        sub_idx, sub_dist = greedy_nearest_assign(
+            tracks_xy[rest_tracks],
+            objects_xy[free_objects],
+            max_dist,
+            one_to_one=one_to_one,
+            strategy=strategy,
+            axis_scale=axis_scale,
+        )
+        matched = sub_idx >= 0
+        assigned[rest_tracks[matched]] = free_objects[sub_idx[matched]]
+        assigned_dist[rest_tracks[matched]] = sub_dist[matched]
+
+    return assigned, assigned_dist
+
+
 def _mask_measurement_columns(
     objects_df: pd.DataFrame, mask_idx: int, naming: FeatureNaming
 ) -> list[str]:
@@ -244,6 +359,9 @@ def _mask_measurement_columns(
         naming.shape_column(prefix, mask_idx)
         for prefix in naming.shape_prefixes
     }
+    three_d_cols = {
+        f"{prefix}M{mask_idx}" for prefix in zstack.THREE_D_PREFIXES
+    }
     return [
         c
         for c in objects_df.columns
@@ -251,6 +369,7 @@ def _mask_measurement_columns(
             c.startswith(naming.metric_prefixes) and c.endswith(f"M{mask_idx}")
         )
         or c in shape_cols
+        or c in three_d_cols
     ]
 
 
@@ -271,7 +390,15 @@ def _prepare_track_columns(
         if f"{prefix}M{mask_idx}" in objects_df.columns
     ]
     label_cols = [c for c in objects_df.columns if c.startswith("label_id_m")]
+    three_d_cols = [
+        f"{prefix}M{mask_idx}"
+        for mask_idx in mask_indices
+        for prefix in zstack.THREE_D_PREFIXES
+        if f"{prefix}M{mask_idx}" in objects_df.columns
+    ]
 
+    for column in three_d_cols:
+        merged_df[column] = np.nan  # a rematch never keeps stale 3D values
     for column in measurement_cols:
         if column not in merged_df.columns:
             merged_df[column] = np.nan
@@ -312,6 +439,37 @@ def _reset_alt_columns(merged_df: pd.DataFrame, mask_indices) -> None:
         merged_df[alt_distance_column(mask_idx)] = np.nan
 
 
+def _match_tracks(
+    tracks_xy,
+    objects_xy,
+    direct_idx,
+    max_dist,
+    *,
+    one_to_one,
+    strategy,
+    axis_scale,
+):
+    """Match with direct hits when `direct_idx` is known, else by distance only."""
+    if direct_idx is None:
+        return greedy_nearest_assign(
+            tracks_xy,
+            objects_xy,
+            max_dist,
+            one_to_one=one_to_one,
+            strategy=strategy,
+            axis_scale=axis_scale,
+        )
+    return assign_with_direct_hits(
+        tracks_xy,
+        objects_xy,
+        direct_idx,
+        max_dist,
+        one_to_one=one_to_one,
+        strategy=strategy,
+        axis_scale=axis_scale,
+    )
+
+
 def assign_objects_to_tracks(
     merged_df: pd.DataFrame,
     objects_df: pd.DataFrame,
@@ -321,8 +479,31 @@ def assign_objects_to_tracks(
     max_pixel_distance: float,
     one_to_one: bool,
     strategy: str = DEFAULT_MATCH_STRATEGY,
+    z_scale: float | None = None,
+    label_stacks: dict | None = None,
 ) -> pd.DataFrame:
-    """Copy object measurements onto their nearest track, per time point and mask."""
+    """Copy object measurements onto their nearest track, per time point and mask.
+
+    With `z_scale` (pixels per plane) and a ``ZMorphology`` column on both
+    tables, matching is in 3D: a track point lying inside an object of
+    `label_stacks` (``{mask_idx: stack[T, Z, Y, X]}``) keeps it, and the
+    others go to the nearest object by 3D distance. The 3D columns of the
+    matched object are copied onto the track row.
+    """
+    use_3d = (
+        z_scale is not None
+        and "ZMorphology" in merged_df.columns
+        and "ZMorphology" in objects_df.columns
+    )
+    if z_scale is not None and not use_3d:
+        LOG.warning(
+            "[3D] z_scale given but ZMorphology is missing: matching in 2D."
+        )
+    coord_cols = ["XMorphology", "YMorphology"] + (
+        ["ZMorphology"] if use_3d else []
+    )
+    axis_scale = (1.0, 1.0, float(z_scale)) if use_3d else None
+    label_stacks = label_stacks or {}
     pairs: dict[int, tuple[list, list, list]] = {}
     alt_pairs: dict[int, tuple[list, list, list]] = {}
     _reset_alt_columns(merged_df, mask_indices)
@@ -338,9 +519,7 @@ def assign_objects_to_tracks(
         if tracks_t.empty:
             continue
         track_indices = tracks_t.index.to_numpy()
-        tracks_xy = tracks_t[["XMorphology", "YMorphology"]].to_numpy(
-            dtype=float
-        )
+        tracks_xy = tracks_t[coord_cols].to_numpy(dtype=float)
 
         for mask_idx in mask_indices:
             objects_tm = objects_df[
@@ -350,34 +529,61 @@ def assign_objects_to_tracks(
             if objects_tm.empty:
                 continue
 
-            objects_xy = objects_tm[["XMorphology", "YMorphology"]].to_numpy(
-                dtype=float
-            )
+            objects_xy = objects_tm[coord_cols].to_numpy(dtype=float)
             object_indices = objects_tm.index.to_numpy()
 
-            assigned, distances = greedy_nearest_assign(
+            direct_idx = None
+            stack = label_stacks.get(mask_idx)
+            lab_col = label_column(mask_idx)
+            if use_3d and stack is not None and lab_col in objects_tm.columns:
+                frame = np.asarray(stack[t_val])
+                if frame.ndim == 3:
+                    hits = lookup_labels_at_points(
+                        frame,
+                        tracks_t[
+                            ["ZMorphology", "YMorphology", "XMorphology"]
+                        ].to_numpy(dtype=float),
+                    )
+                    row_of_label = {
+                        int(label): row
+                        for row, label in enumerate(objects_tm[lab_col])
+                    }
+                    direct_idx = np.array(
+                        [row_of_label.get(int(h), -1) for h in hits],
+                        dtype=int,
+                    )
+
+            assigned, distances = _match_tracks(
                 tracks_xy,
                 objects_xy,
+                direct_idx,
                 max_pixel_distance,
                 one_to_one=one_to_one,
                 strategy=strategy,
+                axis_scale=axis_scale,
             )
 
             assigned = np.asarray(assigned)
             for name in other_strategies:
-                other, _ = greedy_nearest_assign(
+                other, _ = _match_tracks(
                     tracks_xy,
                     objects_xy,
+                    direct_idx,
                     max_pixel_distance,
                     one_to_one=True,
                     strategy=name,
+                    axis_scale=axis_scale,
                 )
                 n_differ[name] += int(
                     np.count_nonzero(np.asarray(other) != assigned)
                 )
 
             alt_assigned, alt_distances = second_nearest_within(
-                tracks_xy, objects_xy, assigned, max_pixel_distance
+                tracks_xy,
+                objects_xy,
+                assigned,
+                max_pixel_distance,
+                axis_scale=axis_scale,
             )
             has_alt = alt_assigned >= 0
             if has_alt.any():
