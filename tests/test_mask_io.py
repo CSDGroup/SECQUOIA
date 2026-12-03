@@ -124,7 +124,9 @@ def write_masks(folder, position: str, frames: dict[int, np.ndarray]):
     target = folder / position
     target.mkdir(parents=True, exist_ok=True)
     for t, plane in frames.items():
-        tifffile.imwrite(target / f"{position}_t{t:05d}_w01_mask.tif", plane)
+        tifffile.imwrite(
+            target / f"{position}_t{t:05d}_z001_w01_mask.tif", plane
+        )
     return target
 
 
@@ -473,7 +475,9 @@ class TestSaveMasksIncremental:
         )
 
         assert (
-            tifffile.imread(folder / "exp_p0001_t00004_w01_mask.tif").max()
+            tifffile.imread(
+                folder / "exp_p0001_t00004_z001_w01_mask.tif"
+            ).max()
             == 9
         )
 
@@ -486,16 +490,20 @@ class TestSaveMasksIncremental:
         )
 
         assert sorted(p.name for p in folder.iterdir()) == [
-            "exp_p0001_t00001_w01_mask.tif",
-            "exp_p0001_t00002_w01_mask.tif",
-            "exp_p0001_t00004_w01_mask.tif",
+            "exp_p0001_t00001_z001_w01_mask.tif",
+            "exp_p0001_t00002_z001_w01_mask.tif",
+            "exp_p0001_t00004_z001_w01_mask.tif",
         ]
         assert (
-            tifffile.imread(folder / "exp_p0001_t00001_w01_mask.tif").max()
+            tifffile.imread(
+                folder / "exp_p0001_t00001_z001_w01_mask.tif"
+            ).max()
             == 2
         )
         assert (
-            tifffile.imread(folder / "exp_p0001_t00002_w01_mask.tif").max()
+            tifffile.imread(
+                folder / "exp_p0001_t00002_z001_w01_mask.tif"
+            ).max()
             == 3
         )
 
@@ -507,11 +515,15 @@ class TestSaveMasksIncremental:
         )
 
         assert (
-            tifffile.imread(folder / "exp_p0001_t00002_w01_mask.tif").max()
+            tifffile.imread(
+                folder / "exp_p0001_t00002_z001_w01_mask.tif"
+            ).max()
             == 9
         )
         assert (
-            tifffile.imread(folder / "exp_p0001_t00001_w01_mask.tif").max()
+            tifffile.imread(
+                folder / "exp_p0001_t00001_z001_w01_mask.tif"
+            ).max()
             == 2
         )
 

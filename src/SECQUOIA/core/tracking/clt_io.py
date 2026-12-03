@@ -4,6 +4,11 @@ Parses ``%% TrackingData`` blocks into a track_df and writes SECQUOIA
 measurements back out as ``%% Quantification`` blocks. TAT metadata,
 when supplied, converts between global microscope coordinates and
 pixels.
+
+3D update (Module 2): the ``ZIndex`` of the ``% Frame`` block is parsed.
+``load_folder()`` adds a ``ZIndex`` column (float, NaN when unknown) only
+when some point's ``ZIndex`` differs from 1; the writer saves each point's
+``ZIndex`` (1 when unknown).
 """
 
 from __future__ import annotations
@@ -73,6 +78,7 @@ class _ColumnSchema(NamedTuple):
     i_pos: int | None
     i_x: int
     i_y: int
+    i_z: int | None = None
 
 
 class CLTParser:
@@ -386,7 +392,9 @@ class CLTParser:
                 y_px = 0.0 if pd.isna(y_px) else float(y_px)
 
                 xg, yg = self._global_xy(pos, x_px, y_px)
-                lines.append(f"\t\t{tp};{pos};1;0;{xg:.6g};{yg:.6g}")
+                z = row.get("ZIndex", 1)
+                z = 1 if pd.isna(z) else int(z)
+                lines.append(f"\t\t{tp};{pos};{z};0;{xg:.6g};{yg:.6g}")
 
         return "\n".join(lines)
 
@@ -532,6 +540,11 @@ class CLTParser:
             i_pos=i_pos,
             i_x=n_frame + data_names.index("XMorphology"),
             i_y=n_frame + data_names.index("YMorphology"),
+            i_z=(
+                frame_names.index("ZIndex")
+                if "ZIndex" in frame_names
+                else None
+            ),
         )
 
     @staticmethod
@@ -588,8 +601,31 @@ class CLTParser:
             return None
         return t_val, pos_val, x_val, y_val
 
-    def _rows_from_file(self, path: str) -> list[tuple]:
-        """Parse one CLT file into a list of plain tuples."""
+    @staticmethod
+    def _parse_tracking_z(line: str, schema: _ColumnSchema) -> float:
+        """The row's ZIndex, NaN when absent or not a number."""
+        if schema.i_z is None:
+            return np.nan
+        try:
+            return float(line.strip().split(";")[schema.i_z])
+        except (IndexError, ValueError):
+            return np.nan
+
+    @staticmethod
+    def _keep_z(rows: list[tuple]) -> list[tuple]:
+        """Keep the ZIndex value only when some point is off plane 1."""
+        n = len(CLTParser._ROW_COLS)
+        if not rows or len(rows[0]) <= n:
+            return rows
+        if any(np.isfinite(r[n]) and r[n] != 1 for r in rows):
+            return rows
+        return [r[:n] for r in rows]
+
+    def _rows_from_file(self, path: str, with_z: bool = False) -> list[tuple]:
+        """Parse one CLT file into a list of plain tuples.
+
+        With ``with_z`` each tuple gets a 9th value, the point's ZIndex.
+        """
         with open(path, encoding="utf-8", errors="replace") as f:
             text = f.read()
         text = self._remove_secquoia_quant_blocks(text)
@@ -610,18 +646,19 @@ class CLTParser:
                 if parsed is None:
                     continue
                 t_val, pos_val, x_val, y_val = parsed
-                rows.append(
-                    (
-                        tid,
-                        x_val,
-                        y_val,
-                        t_val,
-                        pos_val,
-                        cell_id,
-                        cell_fate,
-                        ident,
-                    )
+                row = (
+                    tid,
+                    x_val,
+                    y_val,
+                    t_val,
+                    pos_val,
+                    cell_id,
+                    cell_fate,
+                    ident,
                 )
+                if with_z:
+                    row += (self._parse_tracking_z(line, schema),)
+                rows.append(row)
         return rows
 
     def _finalize_rows(
@@ -634,7 +671,10 @@ class CLTParser:
         if not rows:
             return pd.DataFrame(columns=self._ROW_COLS)
 
-        df = pd.DataFrame(rows, columns=self._ROW_COLS)
+        cols = list(self._ROW_COLS)
+        if len(rows[0]) > len(cols):
+            cols.append("ZIndex")
+        df = pd.DataFrame(rows, columns=cols)
 
         # Use TAT to determine Position from the original (global) offsets
         # TODO:cross-position tracking
@@ -657,7 +697,7 @@ class CLTParser:
         idx_last = df.groupby(grp, sort=False)["t"].idxmax()
         df.loc[idx_last, "Cellfate"] = keep.loc[idx_last]
 
-        return df[self._ROW_COLS]
+        return df[cols]
 
     def load_folder(
         self,
@@ -683,7 +723,7 @@ class CLTParser:
         src: list[int] = []
         for idx, p in enumerate(self.clt_paths, start=1):
             try:
-                r = self._rows_from_file(p)
+                r = self._rows_from_file(p, with_z=True)
                 all_rows.extend(r)
                 src.extend([idx] * len(r))
             except (
@@ -698,6 +738,7 @@ class CLTParser:
                 if progress_fun:
                     progress_fun(idx, total)
 
+        all_rows = self._keep_z(all_rows)
         return self._finalize_rows(all_rows, src, cp_tracking)
 
     def _index_existing_clt_files(self) -> None:

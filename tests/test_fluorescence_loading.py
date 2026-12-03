@@ -33,6 +33,7 @@ def _make_frame(value: int, shape=(4, 5)) -> np.ndarray:
     return np.full(shape, value, dtype=np.uint8)
 
 
+# 3D update (Module 2): the file names lack the documented _zNNN token, so these tests load as 2D with z_values == [None].
 def make_fake_main_window(tmp_path, *, second_channel_identifier=None):
     position_folder = tmp_path / "fake_p0001"
     position_folder.mkdir(parents=True)

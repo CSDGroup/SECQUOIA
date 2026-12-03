@@ -1,4 +1,11 @@
-"""Disk I/O for segmentation mask files: loading, saving, and path resolution."""
+"""Disk I/O for segmentation mask files: loading, saving, and path resolution.
+
+3D update: mask files are grouped by (time point, plane). A stack is
+(T, Z, H, W) when several planes are loaded and (T, H, W) for one plane.
+``load_masks`` has the new keyword-only arguments ``z_values`` and
+``always_4d``. Labels are kept as stored; the "binary mask" test (only 0 and
+one other value) runs once per time point over all its planes.
+"""
 
 import concurrent.futures
 import glob
@@ -11,6 +18,7 @@ import imageio.v2 as imageio
 import numpy as np
 from skimage.measure import label
 
+from SECQUOIA.core.zstack import filename_z_number, plane_index
 from SECQUOIA.utils.io_reload import (
     READ_ERRORS,
     raise_if_cancelled,
@@ -110,8 +118,15 @@ def _plan_single_mask_stack(
     is_bgr: bool,
     cancel=None,
     alloc=np.zeros,
+    z_values: list[int] | None = None,
+    always_4d: bool = False,
 ) -> tuple[np.ndarray | None, list]:
-    """Allocate the output stack and build the per frame read tasks."""
+    """Allocate the output stack and build the per frame read tasks.
+
+    Files are keyed by (time point, plane); a later file with the same key
+    wins. The stack is (T, Z, H, W) when several planes are loaded (or
+    ``always_4d``), else (T, H, W).
+    """
     if not path_seg:
         LOG.warning("Segmentation path not set.")
         return None, []
@@ -124,17 +139,30 @@ def _plan_single_mask_stack(
 
     use_range = t_file_min is not None and t_file_max is not None
 
-    if use_range:
-        file_by_t: dict[int, str] = {}
-        for fp in image_files:
-            n = _filename_t_file_number(fp)
-            if n is not None and t_file_min <= n <= t_file_max:
-                file_by_t[n] = fp
-        image_files = [file_by_t[n] for n in sorted(file_by_t)]
-    else:
-        file_by_t = {}
+    file_by_tz: dict[tuple[int, int], str] = {}
+    for fp in image_files:
+        t = _filename_t_file_number(fp)
+        z = filename_z_number(fp)
+        if t is None or z is None:
+            continue
+        if use_range and not t_file_min <= t <= t_file_max:
+            continue
+        file_by_tz[(t, z)] = fp
 
-    if not image_files:
+    if z_values is not None:
+        planes = sorted(z_values)
+        skipped = sorted({z for _, z in file_by_tz if z not in planes})
+        if skipped:
+            LOG.warning(
+                "[%s] Ignoring mask planes %s: not in the requested planes.",
+                path_seg,
+                skipped,
+            )
+        file_by_tz = {k: v for k, v in file_by_tz.items() if k[1] in planes}
+    else:
+        planes = sorted({z for _, z in file_by_tz})
+
+    if not file_by_tz:
         LOG.warning(
             "[%s] No segmentation masks found for position '%s'%s.",
             path_seg,
@@ -143,39 +171,50 @@ def _plan_single_mask_stack(
         )
         return None, []
 
+    keys = sorted(file_by_tz)
     try:
         probe = _mask_to_2d(
-            read_with_reload(read_fn, image_files[0], cancel=cancel), is_bgr
+            read_with_reload(read_fn, file_by_tz[keys[0]], cancel=cancel),
+            is_bgr,
         )
     except READ_ERRORS as e:
         LOG.error(
             "[%s] Giving up reading %s after reloading (%r); skipping this "
             "segmentation folder for this position.",
             path_seg,
-            image_files[0],
+            file_by_tz[keys[0]],
             e,
         )
         return None, []
     H, W = probe.shape[:2]
 
     if use_range:
+        t_first = t_file_min
         T = max(0, t_file_max - t_file_min + 1)
-        stack = alloc((T, H, W), dtype=dtype)
-        tasks = []
-        for n in sorted(file_by_t):
-            idx = n - t_file_min
-            if 0 <= idx < T:
-                tasks.append((stack, idx, file_by_t[n]))
+    else:
+        row_of_t = {t: i for i, t in enumerate(sorted({t for t, _ in keys}))}
+        t_first = None
+        T = len(row_of_t)
+
+    four_d = always_4d or len(planes) > 1
+    shape = (T, len(planes), H, W) if four_d else (T, H, W)
+    stack = alloc(shape, dtype=dtype)
+
+    tasks = []
+    for t, z in keys:
+        t_row = t - t_first if use_range else row_of_t[t]
+        row = (t_row, plane_index(z, planes)) if four_d else t_row
+        tasks.append((stack, row, file_by_tz[(t, z)]))
+    if use_range:
         LOG.info(
             "[%s] Segmentation masks loaded into full T=%d frames.",
             path_seg,
             T,
         )
     else:
-        T = len(image_files)
-        stack = alloc((T, H, W), dtype=dtype)
-        tasks = [(stack, i, fp) for i, fp in enumerate(image_files)]
-        LOG.info("[%s] Segmentation masks loaded: %d images.", path_seg, T)
+        LOG.info(
+            "[%s] Segmentation masks loaded: %d images.", path_seg, len(tasks)
+        )
 
     return stack, tasks
 
@@ -183,7 +222,7 @@ def _plan_single_mask_stack(
 def _read_mask_into(
     task, read_fn, is_bgr: bool, dtype: np.dtype, cancel=None
 ) -> bool:
-    """Decode one mask frame into its row of the stack."""
+    """Decode one mask file into its row of the stack."""
     stack, row, fp = task
     raise_if_cancelled(cancel)
     try:
@@ -197,12 +236,26 @@ def _read_mask_into(
         )
         return False
 
-    if _n_distinct_values(img) == 2:
-        img = label(img > 0).astype(dtype, copy=False)
-    elif img.dtype != dtype:
+    if img.dtype != dtype:
         img = img.astype(dtype, copy=False)
 
     stack[row] = img
+    return True
+
+
+def _label_binary_time_point(
+    stack: np.ndarray, t_row: int, cancel=None
+) -> bool:
+    """Number the objects of one time point if it holds only 0 and one value.
+
+    The test covers all planes of the time point together, so an object that
+    spans planes gets one label. Returns True when the time point was binary.
+    """
+    raise_if_cancelled(cancel)
+    frame = stack[t_row]
+    if _n_distinct_values(frame) != 2:
+        return False
+    stack[t_row] = label(frame > 0).astype(stack.dtype, copy=False)
     return True
 
 
@@ -218,12 +271,21 @@ def load_masks(
     cancel=None,
     failed: list | None = None,
     alloc=np.zeros,
+    *,
+    z_values: list[int] | None = None,
+    always_4d: bool = False,
 ) -> np.ndarray | list | dict | None:
     """Load segmentation masks for a position, optionally over a t-file range.
 
     All mask folders and all frames are decoded by a single bounded thread pool.
-    The returned structure (array / list / dict), the frame order and the
-    16-bit label values are identical to the serial version.
+    The returned structure (array / list / dict) and the frame order are
+    identical to the serial version. Labels are kept as stored, except that a
+    binary time point (0 and one other value) is numbered object by object.
+
+    ``z_values`` lists the plane numbers to load (increasing order); a plane
+    with no file stays zero. ``always_4d`` returns (T, Z, H, W) stacks even
+    for one plane. Without them, each stack is (T, Z, H, W) when its folder
+    holds several planes, else (T, H, W).
     """
     read_fn, is_bgr = mask_reader_for_format(image_format)
 
@@ -255,6 +317,8 @@ def load_masks(
             is_bgr=is_bgr,
             cancel=cancel,
             alloc=alloc,
+            z_values=z_values,
+            always_4d=always_4d,
         )
         stacks.append(stack)
         all_tasks.extend(tasks)
@@ -275,6 +339,24 @@ def load_masks(
             ]
         if failed is not None:
             failed.extend(bad)
+
+        time_points = [
+            (stack, t_row)
+            for stack in stacks
+            if stack is not None
+            for t_row in range(stack.shape[0])
+        ]
+        with concurrent.futures.ThreadPoolExecutor(
+            max_workers=workers, thread_name_prefix="mask_binary"
+        ) as ex:
+            n_binary = sum(
+                ex.map(
+                    lambda a: _label_binary_time_point(*a, cancel=cancel),
+                    time_points,
+                )
+            )
+        if n_binary:
+            LOG.info("%d binary time point(s) numbered.", n_binary)
 
     if kind == "single":
         return stacks[0]

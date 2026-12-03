@@ -90,7 +90,7 @@ class TestLoadersStop:
         masks.mkdir(parents=True)
         frame = np.array([[0, 1], [2, 0]], dtype=np.uint16)
         for t in (1, 2):
-            tifffile.imwrite(masks / f"mask_t{t:05d}.tif", frame)
+            tifffile.imwrite(masks / f"mask_t{t:05d}_z001.tif", frame)
 
         with pytest.raises(LoadCancelled):
             load_masks(
@@ -331,15 +331,15 @@ class TestUnreadableFrames:
         masks = tmp_path / "Segmentation" / position.name
         masks.mkdir(parents=True)
         frame = np.array([[0, 1], [2, 0]], dtype=np.uint16)
-        tifffile.imwrite(masks / "mask_t00001.tif", frame)
-        (masks / "mask_t00002.tif").write_bytes(b"not an image")
+        tifffile.imwrite(masks / "mask_t00001_z001.tif", frame)
+        (masks / "mask_t00002_z001.tif").write_bytes(b"not an image")
         failed: list = []
 
         stack = load_masks(
             str(tmp_path / "Segmentation"), str(position), "tif", failed=failed
         )
 
-        assert [p.endswith("mask_t00002.tif") for p in failed] == [True]
+        assert [p.endswith("mask_t00002_z001.tif") for p in failed] == [True]
         assert stack[1].max() == 0
 
     @pytest.fixture
@@ -356,7 +356,8 @@ class TestUnreadableFrames:
         masks = tmp_path / "Segmentation" / position.name
         masks.mkdir(parents=True)
         imageio.imwrite(
-            masks / "mask_t00001_m.png", np.array([[0, 1], [2, 0]], np.uint16)
+            masks / "mask_t00001_z001_m.png",
+            np.array([[0, 1], [2, 0]], np.uint16),
         )
         staging = SimpleNamespace(
             position_selection=str(position),

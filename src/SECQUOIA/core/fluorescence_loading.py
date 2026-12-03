@@ -1,4 +1,11 @@
-"""Loading fluorescence images into per channel numpy.memmap stacks."""
+"""Loading fluorescence images into per channel numpy.memmap stacks.
+
+3D update: files are indexed by (time point, plane). The planes of all
+channels are detected first and stored in ``main_window.z_values``. With a
+single plane the 2D path is unchanged. A 3D channel gets one (T, Z, H, W)
+memmap and one decode task per plane. ``image_present`` stays per time point;
+``image_present_tz`` keeps the per-plane flags.
+"""
 
 from __future__ import annotations
 
@@ -13,6 +20,7 @@ import imageio.v2 as imageio
 import numpy as np
 
 from SECQUOIA.core.memmap_store import ensure_memmap_dir
+from SECQUOIA.core.zstack import filename_z_number, plane_index
 from SECQUOIA.utils.io_reload import (
     READ_ERRORS,
     raise_if_cancelled,
@@ -36,13 +44,19 @@ def load_fl_channels(main_window, progress_cb=None) -> None:
     frame that was genuinely measured as zero.
 
     Frames are decoded in parallel across all channels by a bounded thread
-    pool; each frame owns its own row of its channel's memmap.
+    pool; each frame (each plane, in 3D) owns its own slot of its channel's
+    memmap.
     """
     progress = _resolve_progress_callback(progress_cb)
     t_file_min, t_file_max, _, _ = _current_t_range(main_window)
     n_channels = int(main_window.n_channels)
 
     _reset_load_state(main_window)
+    z_values, files_by_channel = _detect_z_values(
+        main_window, t_file_min, t_file_max
+    )
+    main_window.z_values = z_values
+    planes = z_values if len(z_values) > 1 else None
     read_fn, is_bgr = _reader_for_format(main_window.image_format)
     T = max(0, t_file_max - t_file_min + 1)
 
@@ -60,6 +74,8 @@ def load_fl_channels(main_window, progress_cb=None) -> None:
             T,
             read_fn,
             is_bgr,
+            files_by_channel.get(ci, {}),
+            planes=planes,
         )
         if entry is None:
             channels_done += 1
@@ -77,6 +93,9 @@ def load_fl_channels(main_window, progress_cb=None) -> None:
         progress,
         getattr(main_window, "_load_cancel", None),
     )
+
+    for channel, present_tz in main_window.image_present_tz.items():
+        main_window.image_present[channel] = present_tz.any(axis=1)
 
     for entry in opened:
         entry.out.flush()
@@ -124,6 +143,7 @@ def _reset_load_state(main_window) -> None:
         main_window.image_present = {}
     else:
         main_window.image_present.clear()
+    main_window.image_present_tz = {}
 
     ensure_memmap_dir(main_window)
 
@@ -148,20 +168,47 @@ def _files_for_channel(
     image_format: str,
     t_file_min: int,
     t_file_max: int,
-) -> dict[int, str]:
-    """Map t-file numbers to file paths for one channel, within the selected range."""
+) -> dict[tuple[int, int], str]:
+    """Map (t-file, plane) numbers to file paths for one channel, in range."""
     all_files = sorted(
         _glob(f"{position_dir}/*{fl_identifier}.{image_format}")
     )
 
-    file_by_t = {}
+    file_by_tz = {}
     for fp in all_files:
         t_file = _filename_t_file_number(fp)
         if t_file is None:
             continue
         if t_file_min <= t_file <= t_file_max:
-            file_by_t[t_file] = fp
-    return file_by_t
+            file_by_tz[(t_file, filename_z_number(fp))] = fp
+    return file_by_tz
+
+
+def _detect_z_values(
+    main_window, t_file_min: int, t_file_max: int
+) -> tuple[list[int], dict[int, dict[tuple[int, int], str]]]:
+    """List every channel folder once.
+
+    Returns the sorted plane numbers found over all channels (``[1]`` if no
+    image) and, per channel index, its ``{(t, z): path}`` map. Each channel
+    is listed only here, so a file appearing later cannot change its map.
+    """
+    z_found: set[int] = set()
+    files_by_channel: dict[int, dict[tuple[int, int], str]] = {}
+    for ci in range(len(main_window.ids_channels)):
+        fl_identifier = getattr(main_window, f"FL_identifiers_{ci + 1}", None)
+        if not fl_identifier:
+            continue
+        files = _files_for_channel(
+            main_window.position_selection,
+            fl_identifier,
+            main_window.image_format,
+            t_file_min,
+            t_file_max,
+        )
+        files_by_channel[ci] = files
+        z_found.update(z for _, z in files)
+    return sorted(z_found) or [1], files_by_channel
 
 
 class _OpenedChannel(NamedTuple):
@@ -177,9 +224,24 @@ class _OpenedChannel(NamedTuple):
 
 
 def _prepare_channel(
-    main_window, ci, channel, t_file_min, t_file_max, T, read_fn, is_bgr
+    main_window,
+    ci,
+    channel,
+    t_file_min,
+    t_file_max,
+    T,
+    read_fn,
+    is_bgr,
+    file_by_tz: dict[tuple[int, int], str],
+    planes: list[int] | None = None,
 ) -> _OpenedChannel | None:
-    """Set up one channel's memmap and decode tasks, or mark it empty."""
+    """Set up one channel's memmap and decode tasks, or mark it empty.
+
+    ``file_by_tz`` is the channel's ``{(t, z): path}`` map from
+    ``_detect_z_values``.
+    ``planes`` lists the plane numbers of a 3D load (stack of shape
+    (T, Z, H, W)); None keeps the 2D stack of shape (T, H, W).
+    """
     fl_identifier = getattr(main_window, f"FL_identifiers_{ci + 1}", None)
     if not fl_identifier:
         LOG.warning("FL identifier for channel %d not found.", ci + 1)
@@ -191,14 +253,7 @@ def _prepare_channel(
         _mark_channel_empty(main_window, channel)
         return None
 
-    file_by_t = _files_for_channel(
-        main_window.position_selection,
-        fl_identifier,
-        main_window.image_format,
-        t_file_min,
-        t_file_max,
-    )
-    if not file_by_t:
+    if not file_by_tz:
         LOG.warning(
             "No images found for FL channel %d (%s) in selected t range.",
             ci + 1,
@@ -208,7 +263,7 @@ def _prepare_channel(
         return None
 
     # Read one image to get (H, W) and dtype (8-bit)
-    first_fp = next(iter(file_by_t.values()))
+    first_fp = next(iter(file_by_tz.values()))
     try:
         first_arr = _to_2d(
             read_with_reload(
@@ -232,21 +287,32 @@ def _prepare_channel(
     H, W = first_arr.shape[:2]
     dtype = np.uint8 if first_arr.dtype == np.uint8 else first_arr.dtype
 
-    mm_name = f"p{getattr(main_window, 'current_position_number', 0):04d}_ch{ci + 1}_t{t_file_min:05d}-{t_file_max:05d}.dat"
+    z_tag = "" if planes is None else f"_z{len(planes)}"
+    mm_name = f"p{getattr(main_window, 'current_position_number', 0):04d}_ch{ci + 1}_t{t_file_min:05d}-{t_file_max:05d}{z_tag}.dat"
     mm_path = os.path.join(main_window._memmap_dir, mm_name)
-    out = np.memmap(mm_path, dtype=dtype, mode="w+", shape=(T, H, W))
+    lead = (T,) if planes is None else (T, len(planes))
+    out = np.memmap(mm_path, dtype=dtype, mode="w+", shape=(*lead, H, W))
 
-    present = np.zeros(T, dtype=bool)
-    for tf in file_by_t:
-        present[tf - t_file_min] = True
+    present = np.zeros(lead, dtype=bool)
+    rows = {}
+    for tf, z in file_by_tz:
+        row = tf - t_file_min
+        if planes is not None:
+            row = (row, plane_index(z, planes))
+        rows[(tf, z)] = row
+        present[row] = True
 
     tasks = [
-        (out, tf - t_file_min, file_by_t[tf], dtype, present)
-        for tf in sorted(file_by_t)
+        (out, rows[key], file_by_tz[key], dtype, present)
+        for key in sorted(file_by_tz)
     ]
 
     main_window.images[channel] = out
-    main_window.image_present[channel] = present
+    if planes is None:
+        main_window.image_present[channel] = present
+    else:
+        main_window.image_present[channel] = present.any(axis=1)
+        main_window.image_present_tz[channel] = present
     main_window._memmap_files.append(mm_path)
 
     return _OpenedChannel(
