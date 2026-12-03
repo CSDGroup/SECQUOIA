@@ -1,4 +1,13 @@
-"""Dialog for combining two segmentation masks with a bitwise operation."""
+"""Dialog for combining two segmentation masks with a bitwise operation.
+
+3D update (Module 5): the masks can be volumes. The operation and the grow or
+shrink run in 3D, with the Z step and the pixel size giving the planes a
+dilation spans (``z_scale``). Without a Z step or pixel size, a 3D run writes
+nothing and the log (and the preview) names the missing variable. A 3D result
+is saved one PNG per plane (``_zNNN`` token, from ``main_window.z_values``).
+The preview shows the plane displayed in viewer 1, computed on the preview
+window plus a margin of the larger dilation, on all planes.
+"""
 
 from __future__ import annotations
 
@@ -27,6 +36,7 @@ from qtpy.QtWidgets import (
 )
 
 from SECQUOIA.config import LINKS, NAPARIPARAMETERS, STYLE, TOOLTIPSTEXT
+from SECQUOIA.core import zstack
 from SECQUOIA.core.gap_filling import add_missing_rows
 from SECQUOIA.core.project_state import save_project_state
 from SECQUOIA.core.quantification import quantify
@@ -228,6 +238,17 @@ def _resolve_position_masks(
     return mask_a, mask_b
 
 
+def _dialog_z_scale(main_window) -> float | None:
+    """Pixels one Z plane is worth for 3D data.
+
+    None for 2D data, and also for 3D data whose Z step or pixel size is
+    unknown (nothing is computed then, so no warning is logged).
+    """
+    if not zstack.is_3d(main_window) or zstack.missing_3d_units(main_window):
+        return None
+    return zstack.z_scale(main_window)
+
+
 def _write_combined_stack(
     combined_stack: np.ndarray,
     main_window,
@@ -236,17 +257,32 @@ def _write_combined_stack(
     t_idx_min: int,
     t_idx_max: int,
 ) -> None:
-    """Write every time slice of a combined stack to disk as a mask image."""
+    """Write every time slice of a combined stack to disk as mask images.
+
+    A 3D time slice is written one image per plane, named with the plane
+    numbers of ``main_window.z_values``.
+    """
     for t_idx in range(t_idx_max - t_idx_min + 1):
-        labels2d = combined_stack[t_idx]
+        labels = combined_stack[t_idx]
         t_file = t_file_from_idx(main_window, t_idx)
-        out_path = fallback_mask_filename(
-            dirpath=pos_dir,
-            pos_name=pos_name,
-            t_file=int(t_file),
-            image_format=main_window.image_format,
-        )
-        imageio.imwrite(out_path, labels2d.astype(np.uint16))
+        if labels.ndim == 3:
+            planes = [
+                (f"z{number:03d}", plane)
+                for number, plane in zip(
+                    main_window.z_values, labels, strict=True
+                )
+            ]
+        else:
+            planes = [("z001", labels)]
+        for z_token, plane in planes:
+            out_path = fallback_mask_filename(
+                dirpath=pos_dir,
+                pos_name=pos_name,
+                t_file=int(t_file),
+                image_format=main_window.image_format,
+                z_token=z_token,
+            )
+            imageio.imwrite(out_path, plane.astype(np.uint16))
 
 
 def _process_one_position(
@@ -296,6 +332,7 @@ def _process_one_position(
         int(cfg.dil1v),
         int(cfg.dil2v),
         keep_separate=keep_sep,
+        z_scale=_dialog_z_scale(main_window),
     )
 
     _write_combined_stack(
@@ -522,9 +559,19 @@ class MaskArithmeticDialog(QDialog):
     def _prepare_preview_crop(self) -> None:
         """Work out the crop window used by every preview refresh."""
         self.t = int(getattr(self.main_window, "current_time_index", 0))
-        img2d = self.main_window.images[self.main_window.ids_channels[0]][
+        frame = self.main_window.images[self.main_window.ids_channels[0]][
             self.t
         ]
+        if frame.ndim == 3:
+            n_planes = frame.shape[0]
+            z = zstack.current_z(getattr(self.main_window, "viewer_1", None))
+            self.z = min(max(z or 0, 0), n_planes - 1)
+            self.z_scale = _dialog_z_scale(self.main_window)
+            img2d = frame[self.z]
+        else:
+            self.z = None
+            self.z_scale = None
+            img2d = frame
 
         cx, cy = self._current_center_xy(self.t, img2d)
         h, w = img2d.shape
@@ -592,20 +639,28 @@ class MaskArithmeticDialog(QDialog):
                 None if cfg["op"] == "NONE" else labels[cfg["m2v"] - 1][self.t]
             )
 
-            combined = compute_bitwise_mask(
-                slice_a[None, ...],
-                None if slice_b is None else slice_b[None, ...],
-                cfg["op"],
-                cfg["not_a"],
-                cfg["not_b"],
-                cfg["dil1v"],
-                cfg["dil2v"],
-                keep_separate=cfg["keep_sep"],
-            )[0]
-
-            mask_crop = combined[
-                self.top : self.bottom, self.left : self.right
-            ]
+            if self.z is None:
+                combined = compute_bitwise_mask(
+                    slice_a[None, ...],
+                    None if slice_b is None else slice_b[None, ...],
+                    cfg["op"],
+                    cfg["not_a"],
+                    cfg["not_b"],
+                    cfg["dil1v"],
+                    cfg["dil2v"],
+                    keep_separate=cfg["keep_sep"],
+                )[0]
+                mask_crop = combined[
+                    self.top : self.bottom, self.left : self.right
+                ]
+            else:
+                missing = zstack.missing_3d_units(self.main_window)
+                if missing:
+                    self.preview_label.setText(
+                        "Set before using 3D masks:\n" + "\n".join(missing)
+                    )
+                    return
+                mask_crop = self._preview_mask_3d(cfg, slice_a, slice_b)
             pixmap = to_pixmap_overlay(self.img_crop, mask_crop)
 
             self.preview_label.setPixmap(
@@ -625,6 +680,37 @@ class MaskArithmeticDialog(QDialog):
         ) as e:
             self.preview_label.setText(f"Preview unavailable\n{e}")
 
+    def _preview_mask_3d(self, cfg, vol_a, vol_b) -> np.ndarray:
+        """Combine two volumes near the preview window and return plane ``z`` of it.
+
+        Only the window plus a margin of the larger dilation (in Y/X, all
+        planes) is computed, so the window part equals the full result.
+        """
+        margin = max(abs(cfg["dil1v"]), abs(cfg["dil2v"]))
+        h, w = vol_a.shape[1:]
+        y0, y1 = max(0, self.top - margin), min(h, self.bottom + margin)
+        x0, x1 = max(0, self.left - margin), min(w, self.right + margin)
+
+        def window(vol):
+            """Return the margin window of a volume, or None when there is none."""
+            return None if vol is None else vol[None, :, y0:y1, x0:x1]
+
+        combined = compute_bitwise_mask(
+            window(vol_a),
+            window(vol_b),
+            cfg["op"],
+            cfg["not_a"],
+            cfg["not_b"],
+            cfg["dil1v"],
+            cfg["dil2v"],
+            keep_separate=cfg["keep_sep"],
+            z_scale=self.z_scale,
+        )[0, self.z]
+        return combined[
+            self.top - y0 : self.bottom - y0,
+            self.left - x0 : self.right - x0,
+        ]
+
     def _toggle_m2(self) -> None:
         """Enable the second mask controls only when the operator needs them."""
         use_m2 = self.op.currentData() != "NONE"
@@ -639,6 +725,14 @@ class MaskArithmeticDialog(QDialog):
 
     def _on_run(self) -> None:
         """Apply the operation across all positions, then refresh the app."""
+        missing = zstack.missing_3d_units(self.main_window)
+        if missing:
+            LOG.error(
+                "[bitwise] 3D data: environment variable(s) missing: %s. "
+                "Set them, then run again. Nothing was written.",
+                "; ".join(missing),
+            )
+            return
         self.run_btn.setEnabled(False)
         QApplication.setOverrideCursor(Qt.WaitCursor)
         try:

@@ -249,3 +249,16 @@ def test_current_z_on_offscreen_viewer():
         assert zstack.current_z(viewer) is None
     finally:
         viewer.close()
+
+
+def test_missing_3d_units_names_the_variables(no_env):
+    """[] for 2D, both variable names when neither is set, [] when both are set."""
+    assert zstack.missing_3d_units(SimpleNamespace(z_values=[1])) == []
+    window = SimpleNamespace(z_values=[1, 2, 3])
+    missing = zstack.missing_3d_units(window)
+    assert len(missing) == 2
+    assert zstack.Z_STEP_ENV in missing[0]
+    assert zstack.PIXEL_SIZE_ENV in missing[1]
+    no_env.setenv(zstack.Z_STEP_ENV, "2.0")
+    no_env.setenv(zstack.PIXEL_SIZE_ENV, "1.0")
+    assert zstack.missing_3d_units(window) == []

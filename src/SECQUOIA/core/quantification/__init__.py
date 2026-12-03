@@ -16,6 +16,9 @@ under the track point (direct hit) and 3D distances, and the 3D columns of
 the matched object are copied onto the track row. ``quantify`` measures 3D
 data only when the Z step and the pixel size are known: otherwise it logs
 which environment variable to set and measures nothing.
+
+3D update (Module 5): the check for those two values now lives in
+``zstack.missing_3d_units()``, which the mask arithmetic dialog uses too.
 """
 
 import logging
@@ -81,20 +84,6 @@ LOG = logging.getLogger(__name__)
 
 # Number of post processing stages reported to `progress_cb` after measuring.
 POST_PROCESSING_STEPS = 8
-
-
-def _missing_3d_units(main_window) -> list[str]:
-    """Environment variables to set before 3D data can be measured ([] for 2D)."""
-    if not zstack.is_3d(main_window):
-        return []
-    missing = []
-    if zstack.z_step_um(main_window) is None:
-        missing.append(f"{zstack.Z_STEP_ENV} (Z step in um)")
-    if zstack.pixel_size_um(main_window) is None:
-        missing.append(
-            f"{zstack.PIXEL_SIZE_ENV} (pixel size in um, as TATexp.xml has none)"
-        )
-    return missing
 
 
 def _position_has_identifications(main_window, position, id_col: str) -> bool:
@@ -303,7 +292,7 @@ def quantify(
         LOG.error("No label stacks found in `%s`. Aborting.", label_src_attr)
         return
 
-    missing_units = _missing_3d_units(main_window)
+    missing_units = zstack.missing_3d_units(main_window)
     if missing_units:
         LOG.error(
             "3D data: environment variable(s) missing: %s. Set them, then "

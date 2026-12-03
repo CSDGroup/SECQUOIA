@@ -11,6 +11,8 @@ they live in one place:
   from TATexp.xml (else SECQUOIA_PIXEL_SIZE_UM), the Z step from
   main_window.z_step_um (else SECQUOIA_Z_STEP_UM); z_scale is the number of
   pixels one Z plane is worth (Z step / pixel size).
+- missing_3d_units(): the environment variables still to set before 3D data
+  can be measured or combined ([] for 2D data).
 - voxel_volume_um3(), measurement_geometry(): the geometry that
   measure_frame() needs to measure in 3D ({} for 2D data).
 - current_z(): the Z plane a napari viewer is showing.
@@ -134,6 +136,20 @@ def z_scale(main_window) -> float:
         PIXEL_SIZE_ENV,
     )
     return DEFAULT_Z_SCALE
+
+
+def missing_3d_units(main_window) -> list[str]:
+    """Environment variables to set before 3D data can be measured ([] for 2D)."""
+    if not is_3d(main_window):
+        return []
+    missing = []
+    if z_step_um(main_window) is None:
+        missing.append(f"{Z_STEP_ENV} (Z step in um)")
+    if pixel_size_um(main_window) is None:
+        missing.append(
+            f"{PIXEL_SIZE_ENV} (pixel size in um, as TATexp.xml has none)"
+        )
+    return missing
 
 
 def voxel_volume_um3(main_window) -> float | None:
