@@ -90,6 +90,8 @@ class HelpDocs:
             [
                 (None, ("Ctrl+Shift+Left",), "Previous position"),
                 (None, ("Ctrl+Shift+Right",), "Next position"),
+                (None, ("Ctrl+Shift+Up", "PageUp"), "Next plane (3D)"),
+                (None, ("Ctrl+Shift+Down", "PageDown"), "Previous plane (3D)"),
                 (None, ("Ctrl+Shift+O",), "Open Select Position window"),
             ],
         ),

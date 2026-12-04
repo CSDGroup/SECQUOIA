@@ -3,6 +3,12 @@
 Picks the undo/redo target layer, snapshots each edit, writes the edited slice
 back into ``self.labels``, and runs the shared post-edit refresh. The paint and
 erase mouse callbacks that feed this engine live in ``mouse_bindings``.
+
+3D update (Module 8): on 4D (T, Z, Y, X) masks an edit changes one plane (or a
+few). The changed planes are found from the pre-edit volume and recorded as
+``(mask, t, z)``; when the pre-edit volume is unknown every plane of the time
+point is recorded. The 1 px grow/shrink acts on the plane shown, and undo/redo
+show the plane of the edit. 2D data keep recording ``(mask, t)``.
 """
 
 import contextlib
@@ -12,6 +18,7 @@ import weakref
 import numpy as np
 from napari.layers import Labels
 
+from SECQUOIA.core import zstack
 from SECQUOIA.core.segmentation.mask_arithmetic import nudge_label_footprint
 from SECQUOIA.gui.lineage_tree.lineage_tree import lineage_tree
 from SECQUOIA.gui.lineage_tree.lineage_zoom import (
@@ -84,13 +91,63 @@ class LabelsEditing:
                 return lyr
         return None
 
-    def _goto_time_for_history(self, t: int) -> None:
-        """Move the active viewer to time index t (for undo/redo history)."""
+    def _displayed_plane_of(self, layer) -> int:
+        """Z plane shown by the viewer that holds `layer`; 0 when unknown."""
+        for viewer in getattr(self, "viewer_fluorescence", None) or []:
+            layers = getattr(viewer, "layers", None)
+            if layers is None or layer not in layers:
+                continue
+            z = zstack.current_z(viewer)
+            return 0 if z is None else int(z)
+        return 0
+
+    def _show_plane_for_history(self, t: int, z: int) -> None:
+        """Set (t, z) on the viewer holding the last edited 4D layer."""
+        ref = getattr(self, "_last_labels_layer_ref", None)
+        layer = ref() if ref is not None else None
+        if layer is None:
+            return
+        for viewer in getattr(self, "viewer_fluorescence", None) or []:
+            layers = getattr(viewer, "layers", None)
+            if layers is None or layer not in layers:
+                continue
+            if viewer.dims.ndim == 4:
+                viewer.dims.set_current_step(0, t)
+                viewer.dims.set_current_step(1, int(z))
+            return
+
+    def _show_plane_of_last_edit(self, layer) -> None:
+        """After an undo/redo on a 4D layer, show the first plane that it changed.
+
+        Without this, a second undo in a row would change a plane the user
+        cannot see. Does nothing in 2D, or when no plane changed or the
+        pre-edit volume was unknown.
+        """
+        if getattr(layer, "ndim", None) != 4:
+            return
+        diff = getattr(self, "_last_edit_diff", None)
+        if diff is None or diff.ndim != 3:
+            return
+        planes = np.nonzero(diff.any(axis=(1, 2)))[0]
+        if planes.size == 0:
+            return
+        z = int(planes[0])
+        self._show_plane_for_history(int(self.current_time_index), z)
+        self._last_labels_layer_z = z
+
+    def _goto_time_for_history(self, t: int, z: int | None = None) -> None:
+        """Move the active viewer to time index t (for undo/redo history).
+
+        With `z` given, the viewer holding the last edited 4D layer also shows
+        plane `z`.
+        """
         try:
             t = int(t)
         except (RuntimeError, AttributeError, TypeError, ValueError):
             return
         try:
+            if z is not None:
+                self._show_plane_for_history(t, int(z))
             self.current_time_index = t
             viewer = getattr(self, "viewer", None) or getattr(
                 self, "_viewer", None
@@ -155,7 +212,19 @@ class LabelsEditing:
         slice_2d = np.asarray(self._coerce_tyx(layer.data)[t])
 
         if self._write_slice_to_labels(bind, t, slice_2d):
-            self._mark_slice_corrected(bind, t)
+            if slice_2d.ndim == 3:
+                self._mark_slice_corrected(
+                    bind, t, self._changed_planes(slice_2d.shape[0])
+                )
+            else:
+                self._mark_slice_corrected(bind, t)
+
+    def _changed_planes(self, n_planes: int) -> list[int]:
+        """Planes changed by the last edit; every plane when the pre-edit volume is unknown (D9)."""
+        diff = getattr(self, "_last_edit_diff", None)
+        if diff is None or diff.ndim != 3:
+            return list(range(n_planes))
+        return [int(z) for z in np.nonzero(diff.any(axis=(1, 2)))[0]]
 
     def _write_slice_to_labels(self, bind: dict, t: int, slice_2d) -> bool:
         """Write `slice_2d` into `self.labels` per `bind`. False if not applicable."""
@@ -197,8 +266,10 @@ class LabelsEditing:
         arr[t] = slice_2d
         return arr
 
-    def _mark_slice_corrected(self, bind: dict, t: int) -> None:
-        """Record (mask_idx, t) as a corrected slice for save-state tracking."""
+    def _mark_slice_corrected(
+        self, bind: dict, t: int, planes: list[int] | None = None
+    ) -> None:
+        """Record (mask_idx, t), or (mask_idx, t, z) per plane, as corrected for save-state tracking."""
         try:
             if (
                 not hasattr(self, "_corrected_slices")
@@ -207,10 +278,19 @@ class LabelsEditing:
                 self._corrected_slices = set()
 
             mask_idx = self._mask_index_from_binding(bind)
-            if mask_idx is not None:
+            if mask_idx is not None and planes is None:
                 self._corrected_slices.add((int(mask_idx), int(t)))
                 LOG.debug(
                     "[save] Marked corrected: mask=%s, t=%d", mask_idx, int(t)
+                )
+            elif mask_idx is not None:
+                for z in planes:
+                    self._corrected_slices.add((int(mask_idx), int(t), int(z)))
+                LOG.debug(
+                    "[save] Marked corrected: mask=%s, t=%d, planes=%s",
+                    mask_idx,
+                    int(t),
+                    list(planes),
                 )
         except (RuntimeError, AttributeError, TypeError) as e:
             LOG.warning("[save] Could not mark corrected slice: %s", e)
@@ -228,6 +308,9 @@ class LabelsEditing:
             self._last_labels_layer_ref = None
         self._last_labels_layer_name = getattr(layer, "name", None)
         self._last_labels_layer_t = t
+        self._last_labels_layer_z = (
+            self._displayed_plane_of(layer) if layer.ndim == 4 else None
+        )
 
         tyx = self._coerce_tyx(layer.data)
         if t >= tyx.shape[0]:
@@ -245,6 +328,9 @@ class LabelsEditing:
         post = self._labels_slice_at(layer, t)
 
         diff = self._edit_diff_mask(pre, post)
+        self._last_edit_diff = (
+            diff if pre is not None and pre.shape == post.shape else None
+        )
         info = self._build_edit_info(layer, t, mode, pre, post, diff)
 
         self.last_edit_info = info
@@ -298,7 +384,7 @@ class LabelsEditing:
 
     def _edit_bbox(self, diff: np.ndarray) -> tuple[int, int, int, int]:
         """Bounding box (y0, x0, y1, x1) enclosing the changed pixels in `diff`."""
-        ys, xs = np.where(diff)
+        ys, xs = np.where(diff)[-2:]
         y0, y1 = int(ys.min()), int(ys.max()) + 1
         x0, x1 = int(xs.min()), int(xs.max()) + 1
         return (y0, x0, y1, x1)
@@ -428,6 +514,7 @@ class LabelsEditing:
             return
 
         self._finish_labels_edit(layer, "undo")
+        self._show_plane_of_last_edit(layer)
 
     @staticmethod
     def _in_edit_tool(layer) -> bool:
@@ -458,17 +545,27 @@ class LabelsEditing:
 
         t = int(getattr(self, "current_time_index", 0))
         slice2d = self._labels_slice_at(layer, t)
+        z = None
+        if layer.data.ndim == 4:
+            z = self._displayed_plane_of(layer)
+            slice2d = slice2d[z]
         new_mask = nudge_label_footprint(slice2d, label, grow)
         changed = new_mask != (slice2d == label)
         if not changed.any():
             return False
 
         ys, xs = np.where(changed)
-        indices = (
-            (np.full(ys.shape, t, dtype=ys.dtype), ys, xs)
-            if layer.data.ndim == 3
-            else (ys, xs)
-        )
+        if layer.data.ndim == 4:
+            indices = (
+                np.full(ys.shape, t, dtype=ys.dtype),
+                np.full(ys.shape, z, dtype=ys.dtype),
+                ys,
+                xs,
+            )
+        elif layer.data.ndim == 3:
+            indices = (np.full(ys.shape, t, dtype=ys.dtype), ys, xs)
+        else:
+            indices = (ys, xs)
         value = np.where(new_mask[ys, xs], label, 0)
 
         self._edit_begin(layer)
@@ -495,3 +592,4 @@ class LabelsEditing:
             return
 
         self._finish_labels_edit(layer, "redo")
+        self._show_plane_of_last_edit(layer)

@@ -5,6 +5,26 @@ This is the interactive counterpart to ``measure_objects`` in
 of every frame during ``quantify``, this module measures exactly the one object
 the user just painted, erased, undone or redone, and writes it back into the
 matching ``track_df`` row.
+
+3D update (Module 9)
+--------------------
+An edited 3D object is re-measured over its volume, with the same code and
+units as the full measurement:
+
+- Since the loading correction, images and masks of a 3D dataset share one
+  shape, so every channel with a frame is re-measured.
+- ``image_2d`` returns the (Z, Y, X) volume of a (T, Z, Y, X) stack.
+- ``resolve_edit_target`` needs the 3D units (``missing_3d_units``); without
+  them it logs one error naming the variables and returns None. It reads the
+  label at ``labels[z, y, x]`` in the track plane (``ZMorphology``, else the
+  rounded ``ZMorphologyM#``, else the plane shown by the viewer, else 0). On
+  background it keeps the linked label ``label_id_m#`` if that object still
+  exists, else 0. ``EditTarget.labels2d`` holds the volume.
+- ``measure_edit`` passes ``zstack.measurement_geometry`` and also returns the
+  Z centroid and the 3D-only values.
+- ``measurement_columns`` and ``write_measurements`` handle the five 3D-only
+  columns (``zstack.THREE_D_PREFIXES``) in 3D. The track's own
+  ``ZMorphology`` is never overwritten. 2D behaves as before.
 """
 
 from __future__ import annotations
@@ -16,6 +36,7 @@ import numpy as np
 import pandas as pd
 
 from SECQUOIA.config import FEATURES
+from SECQUOIA.core import zstack
 from SECQUOIA.core.quantification import (
     FeatureNaming,
     label_column,
@@ -81,6 +102,8 @@ def image_2d(main_window, variant: str, channel: str, t: int):
         return None
 
     image = np.asarray(stack[t])
+    if image.ndim == 3 and getattr(stack, "ndim", 0) == 4:
+        return image  # (T, Z, Y, X): keep the (Z, Y, X) volume
     if image.ndim > 2:
         image = image[..., 0]
     return image if image.ndim == 2 else None
@@ -194,6 +217,34 @@ def _resolve_row_index(df, ident: str, track_no, t: int):
     return idxs[0]
 
 
+def _anchor_plane(main_window, layer, df, row_idx, mask_idx, n_planes) -> int:
+    """Plane (0-based) where the edited label is read in 3D.
+
+    The track plane (``ZMorphology``), else the rounded Z centroid of its
+    object (``ZMorphologyM#``), else the plane shown by the viewer holding
+    `layer`, else 0.
+    """
+    for column in ("ZMorphology", f"ZMorphologyM{mask_idx}"):
+        z = _row_coord(df, row_idx, column)
+        if z is not None and 0 <= z < n_planes:
+            return z
+    for viewer in getattr(main_window, "viewer_fluorescence", None) or []:
+        if any(lyr is layer for lyr in viewer.layers):
+            z = zstack.current_z(viewer)
+            if z is not None:
+                return min(max(z, 0), n_planes - 1)
+    return 0
+
+
+def _linked_label(df, row_idx, mask_idx, labels) -> int:
+    """The row's ``label_id_m#`` when that object is still in `labels`, else 0."""
+    column = f"label_id_m{mask_idx}"
+    if column not in df.columns or not pd.notna(df.at[row_idx, column]):
+        return 0
+    label = int(df.at[row_idx, column])
+    return label if label > 0 and bool(np.any(labels == label)) else 0
+
+
 def resolve_edit_target(
     main_window, layer, *, ident: str, t: int
 ) -> EditTarget | None:
@@ -201,6 +252,15 @@ def resolve_edit_target(
     df = getattr(main_window, "track_df", None)
     if not isinstance(df, pd.DataFrame) or df.empty:
         LOG.warning("track_df missing or empty; nothing to update.")
+        return None
+
+    missing_units = zstack.missing_3d_units(main_window)
+    if missing_units:
+        LOG.error(
+            "3D measurements need %s; set it and restart. The edit is kept "
+            "but the measurements are not updated.",
+            ", ".join(missing_units),
+        )
         return None
 
     track_no = _resolve_track_number(df, main_window, ident, t)
@@ -249,13 +309,23 @@ def resolve_edit_target(
         )
         return None
 
+    if labels.ndim == 3:
+        z_anchor = _anchor_plane(
+            main_window, layer, df, row_idx, mask_idx, labels.shape[0]
+        )
+        label_id = int(labels[z_anchor, y_anchor, x_anchor])
+        if label_id == 0:
+            label_id = _linked_label(df, row_idx, mask_idx, labels)
+    else:
+        label_id = int(labels[y_anchor, x_anchor])
+
     return EditTarget(
         ident=ident,
         track_no=track_no,
         t=t,
         mask_idx=mask_idx,
         row_idx=row_idx,
-        label_id=int(labels[y_anchor, x_anchor]),
+        label_id=label_id,
         labels2d=labels,
         layer_name=layer_name,
     )
@@ -271,7 +341,11 @@ class MeasuredEdit:
     measured: bool
 
 
-def active_images(main_window, t: int, missing_channel: dict[str, bool]):
+def active_images(
+    main_window,
+    t: int,
+    missing_channel: dict[str, bool],
+):
     """The (variant, channel) pairs usable at `t`, and their images.
 
     Channels flagged in `missing_channel` are skipped.
@@ -284,9 +358,10 @@ def active_images(main_window, t: int, missing_channel: dict[str, bool]):
             continue
         for variant in basic_variants(main_window):
             image = image_2d(main_window, variant, channel, t)
-            if image is not None:
-                specs.append((variant, channel))
-                images.append(image)
+            if image is None:
+                continue
+            specs.append((variant, channel))
+            images.append(image)
 
     return specs, images
 
@@ -300,7 +375,10 @@ def measure_edit(main_window, target: EditTarget) -> MeasuredEdit:
     specs, images = active_images(main_window, target.t, missing_channel)
 
     measurements = measure_single_object(
-        target.labels2d.astype(np.int32, copy=False), images, target.label_id
+        target.labels2d.astype(np.int32, copy=False),
+        images,
+        target.label_id,
+        **zstack.measurement_geometry(main_window),
     )
 
     if measurements is None:
@@ -321,6 +399,10 @@ def measure_edit(main_window, target: EditTarget) -> MeasuredEdit:
         shape["XMorphology"] = float(measurements.x[0])
     if measurements.y is not None and len(measurements.y) > 0:
         shape["YMorphology"] = float(measurements.y[0])
+    if measurements.z is not None and len(measurements.z) > 0:
+        shape["ZMorphology"] = float(measurements.z[0])
+    for prefix, values in (measurements.extra or {}).items():
+        shape[prefix] = float(values[0])
 
     intensity: dict[tuple[str, str, str], float] = {}
     for i, (variant, channel) in enumerate(specs):
@@ -357,6 +439,10 @@ def measurement_columns(main_window, mask_idx: int) -> tuple[list[str], str]:
         naming.shape_column(prefix, mask_idx)
         for prefix in FEATURES.MORPH_PREFIXES
     ]
+    if zstack.is_3d(main_window):
+        columns += [
+            f"{prefix}M{mask_idx}" for prefix in zstack.THREE_D_PREFIXES
+        ]
     return columns, label_column(mask_idx)
 
 
@@ -429,6 +515,12 @@ def write_measurements(
                 df.at[target.row_idx, column] = _intensity_value(
                     measured, (variant, channel, metric), channel
                 )
+
+    if zstack.is_3d(main_window):
+        for prefix in zstack.THREE_D_PREFIXES:
+            df.at[target.row_idx, f"{prefix}M{target.mask_idx}"] = (
+                measured.shape.get(prefix, np.nan)
+            )
 
     return df
 

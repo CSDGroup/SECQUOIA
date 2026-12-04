@@ -1,5 +1,8 @@
 """Mouse triggered interaction for MainWindow: napari canvas drag callbacks
 (paint/erase/pick) and dynamics plot clicks.
+
+3D update (Module 8): the lasso on a 4D (T, Z, Y, X) mask works in the (t, z)
+plane it is drawn in and changes that plane only.
 """
 
 import contextlib
@@ -249,8 +252,12 @@ class MouseBindings:
     @staticmethod
     def _lasso_replace(layer, data_pts) -> int:
         """Delete every mask the shape touches, then fill it with a fresh label."""
-        t = int(round(data_pts[0][0])) if layer.ndim == 3 else None
-        sl = layer.data[t] if t is not None else layer.data
+        t = int(round(data_pts[0][0])) if layer.ndim >= 3 else None
+        z = int(round(data_pts[0][1])) if layer.ndim == 4 else None
+        if z is not None:
+            sl = layer.data[t, z]
+        else:
+            sl = layer.data[t] if t is not None else layer.data
         inside = polygon2mask(sl.shape, data_pts[:, -2:].astype(int))
         old = np.unique(sl[inside])
         old = old[old != 0]
@@ -258,7 +265,14 @@ class MouseBindings:
         with layer.block_history():
             if old.size:
                 yy, xx = np.nonzero(np.isin(sl, old))
-                idx = (yy, xx) if t is None else (np.full(yy.size, t), yy, xx)
+                if z is not None:
+                    idx = (np.full(yy.size, t), np.full(yy.size, z), yy, xx)
+                else:
+                    idx = (
+                        (yy, xx)
+                        if t is None
+                        else (np.full(yy.size, t), yy, xx)
+                    )
                 layer.data_setitem(idx, 0)
             layer.paint_polygon(data_pts, new_label)
         layer.selected_label = int(new_label)

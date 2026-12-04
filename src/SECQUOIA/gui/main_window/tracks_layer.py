@@ -1,5 +1,15 @@
 """The napari 'Tracks' layer for MainWindow: the tracking toolbar, the tracks/track-ID
 menu toggles, and syncing the Tracks + TrackLabels layers from filtered_df.
+
+3D update (Module 8): tracks are drawn in 4D (t, z, y, x). napari lines layers up on their
+last axes, so (track_id, t, y, x) tracks in a (t, z, y, x) viewer would put time
+on the plane axis. Each track point therefore gets a plane coordinate: the
+ZMorphology column, or else the 0-based plane of ZIndex (plane 0 when unknown).
+A napari layer keeps its number of dimensions, so a Tracks or TrackLabels layer
+of the wrong size is replaced. With 2D data nothing changes. napari's Tracks
+layer draws track lines on every plane in 2D display (it ignores the
+non-displayed z), while the track ID labels sit in their own plane; in the 3D
+view (Ctrl+Y) tracks are at their true place.
 """
 
 import contextlib
@@ -12,6 +22,7 @@ from qtpy.QtCore import QSignalBlocker, Qt
 from qtpy.QtWidgets import QHBoxLayout, QPushButton, QSizePolicy, QWidget
 
 from SECQUOIA.config import STYLE, TOOLTIPSTEXT, TracksViewConfig
+from SECQUOIA.core import zstack
 from SECQUOIA.core.tracking import (
     on_division_clicked,
     on_new_id_clicked,
@@ -293,16 +304,59 @@ class TracksLayer:
 
         self._sync_tracks_menu_state()
 
+    def _track_dims(self) -> int:
+        """Dimensions of track points: 4 (t, z, y, x) in 3D, else 3 (t, y, x)."""
+        return 4 if zstack.is_3d(self) else 3
+
+    def _track_plane(self, df: pd.DataFrame) -> np.ndarray:
+        """0-based plane of each row of `df`: ZMorphology, else ZIndex; unknown gives 0."""
+        if "ZMorphology" in df.columns:
+            z = pd.to_numeric(df["ZMorphology"], errors="coerce")
+            return z.fillna(0.0).to_numpy(float)
+        if "ZIndex" in df.columns:
+            numbers = pd.to_numeric(df["ZIndex"], errors="coerce").to_numpy(
+                float
+            )
+            z = zstack.plane_index(numbers, self.z_values)
+            return np.nan_to_num(np.asarray(z, dtype=float), nan=0.0)
+        return np.zeros(len(df), dtype=float)
+
+    def _track_point_array(
+        self, df: pd.DataFrame, with_id: bool = True
+    ) -> np.ndarray:
+        """Rows [track_id,] t, [z,] YMorphology, XMorphology of `df`, as floats.
+
+        The plane z is added for 3D data only.
+        """
+        cols = (["track_id"] if with_id else []) + ["t"]
+        parts = [df[cols].to_numpy().astype(float, copy=False)]
+        if self._track_dims() == 4:
+            parts.append(self._track_plane(df)[:, None])
+        parts.append(
+            df[["YMorphology", "XMorphology"]]
+            .to_numpy()
+            .astype(float, copy=False)
+        )
+        return np.hstack(parts)
+
     def _ensure_tracks_layer(self, viewer):
         """Ensure a 'Tracks' layer exists on a viewer and apply initial settings."""
 
         cfg = getattr(self, "tracks_cfg", None) or TracksViewConfig()
 
+        # A layer keeps its dimensions: replace one of the wrong size.
+        n_cols = self._track_dims() + 1
+        if (
+            "Tracks" in viewer.layers
+            and viewer.layers["Tracks"].ndim != n_cols - 1
+        ):
+            viewer.layers.remove("Tracks")
+
         if "Tracks" not in viewer.layers:
             data = (
-                np.array([[0, 0, 0, 0]], dtype=int)
+                np.zeros((1, n_cols), dtype=int)
                 if cfg.use_placeholder_row
-                else np.empty((0, 4), dtype=np.int64)
+                else np.empty((0, n_cols), dtype=np.int64)
             )
 
             layer = viewer.add_tracks(
@@ -358,14 +412,12 @@ class TracksLayer:
         return df is not None and len(df) > 0
 
     def _track_rows_as_array(self, ids) -> np.ndarray:
-        """Rows [track_id, t, YMorphology, XMorphology] for `ids`, as a float array."""
-        return (
-            self.filtered_df.loc[
-                self.filtered_df["track_id"].isin(ids),
-                ["track_id", "t", "YMorphology", "XMorphology"],
-            ]
-            .to_numpy()
-            .astype(float, copy=False)
+        """Rows [track_id, t, YMorphology, XMorphology] for `ids`, as a float array.
+
+        In 3D: [track_id, t, z, YMorphology, XMorphology].
+        """
+        return self._track_point_array(
+            self.filtered_df.loc[self.filtered_df["track_id"].isin(ids)]
         )
 
     def _update_tracks_layer_for_viewer(
@@ -393,7 +445,7 @@ class TracksLayer:
         self._sync_tracks_menu_state()
 
     def _current_tracks_data(self, layer) -> np.ndarray:
-        """Current track rows for `layer`, or an empty (0, 4) array."""
+        """Current track rows for `layer`, or an empty array."""
         if getattr(layer, "metadata", {}).get("is_placeholder", False):
             return np.empty((0, 4), dtype=float)
         return (
@@ -434,16 +486,16 @@ class TracksLayer:
 
         if track_ids is None:
             track_data = (
-                self.filtered_df[
-                    ["track_id", "t", "YMorphology", "XMorphology"]
-                ]
-                .to_numpy()
-                .astype(float, copy=False)
+                self._track_point_array(self.filtered_df)
                 if getattr(self, "filtered_df", None) is not None
-                else np.empty((0, 4), float)
+                else np.empty((0, self._track_dims() + 1), float)
             )
             for viewer in self.viewer_fluorescence:
                 layer = self._ensure_tracks_layer(viewer)
+                if "TrackLabels" in viewer.layers:
+                    # Replace a TrackLabels layer of the wrong size (2D <-> 3D)
+                    # even when there are no tracks to draw.
+                    self._ensure_track_label_layer(viewer)
                 if track_data.size == 0:
                     continue
 
@@ -487,9 +539,16 @@ class TracksLayer:
 
     def _ensure_track_label_layer(self, viewer):
         """Ensure a Points layer exists for custom track labels."""
+        # Points are (t, z, y, x) in 3D; replace a layer of the wrong size.
+        n_dims = self._track_dims()
+        if (
+            "TrackLabels" in viewer.layers
+            and viewer.layers["TrackLabels"].ndim != n_dims
+        ):
+            viewer.layers.remove("TrackLabels")
         if "TrackLabels" not in viewer.layers:
             layer = viewer.add_points(
-                np.empty((0, 3), dtype=float),
+                np.empty((0, n_dims), dtype=float),
                 name="TrackLabels",
                 size=1,
                 properties={"track_label": np.asarray([], dtype=str)},
@@ -518,15 +577,11 @@ class TracksLayer:
         label_layer = self._ensure_track_label_layer(viewer)
 
         if df is None or len(df) == 0:
-            label_layer.data = np.empty((0, 3), dtype=float)
+            label_layer.data = np.empty((0, self._track_dims()), dtype=float)
             label_layer.properties = {"track_label": np.asarray([], dtype=str)}
             return
 
-        label_data = (
-            df[["t", "YMorphology", "XMorphology"]]
-            .to_numpy()
-            .astype(float, copy=False)
-        )
+        label_data = self._track_point_array(df, with_id=False)
 
         labels = df["track_label"].to_numpy(dtype=str)
 

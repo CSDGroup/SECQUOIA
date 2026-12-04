@@ -1,5 +1,10 @@
 """Napari layer visibility for MainWindow: channel/segmentation show/hide, zoom-to-track,
 and populating the viewers with image/labels layers.
+
+3D update (Module 8): 4D viewers get the axis labels (t, z, YMorphology,
+XMorphology); _link_time_axes is now a method that also mirrors the plane
+between the two viewers and, in 3D, refreshes the time-dependent views only
+when the time point changes. 2D behaviour is unchanged.
 """
 
 import contextlib
@@ -320,6 +325,114 @@ class LayerVisibility:
             return getattr(self, "viewer_2", None)
         return None
 
+    @staticmethod
+    def _disconnect_if_connected(viewer, cb) -> None:
+        """Disconnect a time step callback from the viewer, ignoring if not connected."""
+        with contextlib.suppress(RuntimeError, AttributeError, TypeError):
+            viewer.dims.events.current_step.disconnect(cb)
+
+    def _link_time_axes(self, v1, v2) -> None:
+        """Link the time (and, in 3D, plane) axes of two viewers so stepping one mirrors the other."""
+        for v in (v1, v2):
+            with contextlib.suppress(
+                RuntimeError, AttributeError, TypeError, ValueError
+            ):
+                if v.dims.ndim == 4:
+                    v.dims.axis_labels = (
+                        "t",
+                        "z",
+                        "YMorphology",
+                        "XMorphology",
+                    )
+                else:
+                    v.dims.axis_labels = ("t", "YMorphology", "XMorphology")
+
+        v1_id, v2_id = id(v1), id(v2)
+        prev1 = self._time_link_registry.get(v1_id)
+        prev2 = self._time_link_registry.get(v2_id)
+        if prev1:
+            self._disconnect_if_connected(v1, prev1)
+        if prev2:
+            self._disconnect_if_connected(v2, prev2)
+
+        syncing = {"on": False}
+
+        def _max_t(v) -> int | None:
+            """Return the maximum time index for a viewer."""
+            with contextlib.suppress(RuntimeError, AttributeError, TypeError):
+                return int(v.dims.nsteps[0]) - 1
+            with contextlib.suppress(RuntimeError, AttributeError, TypeError):
+                for lyr in v.layers:
+                    if isinstance(lyr, napari.layers.Image):
+                        return int(lyr.data.shape[0]) - 1
+            return None
+
+        def _clamped_set(dst, t: int) -> int:
+            mt = _max_t(dst)
+            if mt is not None:
+                t = max(0, min(int(t), mt))
+            _set_time_on_viewer(dst, int(t))
+            return int(t)
+
+        def _is_3d(src, dst) -> bool:
+            """Return True when both viewers show (T, Z, Y, X) data."""
+            return src.dims.ndim == 4 and dst.dims.ndim == 4
+
+        def _mirror_plane(src, dst) -> None:
+            """Copy the plane index of src to dst, clamped to dst's planes."""
+            z = int(src.dims.current_step[1])
+            z = max(0, min(z, int(dst.dims.nsteps[1]) - 1))
+            if int(dst.dims.current_step[1]) != z:
+                dst.dims.set_current_step(1, z)
+
+        # Last time point handled, so a plane change alone does not refresh
+        # the time-dependent views in 3D.
+        try:
+            t0 = int(getattr(self, "current_time_index", 0))
+        except (RuntimeError, AttributeError, TypeError, ValueError):
+            t0 = 0
+        last_t = {"t": t0}
+
+        def _mirror_and_fire(src, dst):
+            """Mirror time/plane changes between viewers and trigger callbacks."""
+            if syncing["on"]:
+                return
+            syncing["on"] = True
+            try:
+                t = int(src.dims.current_step[0])
+                t = _clamped_set(dst, t)
+                three_d = _is_3d(src, dst)
+                if three_d:
+                    _mirror_plane(src, dst)
+                if not three_d or t != last_t["t"]:
+                    with contextlib.suppress(
+                        RuntimeError, AttributeError, TypeError
+                    ):
+                        _on_time_index_changed(self, t)
+                last_t["t"] = t
+                self.current_time_index = t
+            finally:
+                syncing["on"] = False
+
+        def on_v1_step(event):
+            """Handle step changes in viewer 1."""
+            _mirror_and_fire(v1, v2)
+
+        def on_v2_step(event):
+            """Handle step changes in viewer 2."""
+            _mirror_and_fire(v2, v1)
+
+        v1.dims.events.current_step.connect(on_v1_step)
+        v2.dims.events.current_step.connect(on_v2_step)
+        self._time_link_registry[v1_id] = on_v1_step
+        self._time_link_registry[v2_id] = on_v2_step
+
+        _clamped_set(v1, t0)
+        _clamped_set(v2, t0)
+        with contextlib.suppress(RuntimeError, AttributeError, TypeError):
+            _on_time_index_changed(self, t0)
+        self.current_time_index = t0
+
     def update_napari_viewer(self) -> None:
         """Update the napari viewer with current image stacks + segmentation,
         and live-sync time sliders across viewer_1 and viewer_2."""
@@ -425,87 +538,6 @@ class LayerVisibility:
             with contextlib.suppress(RuntimeError, AttributeError, TypeError):
                 lyr.name = desired_name
 
-        def _disconnect_if_connected(viewer, cb):
-            """Disconnect a time step callback from the viewer, ignoring if not connected."""
-            with contextlib.suppress(RuntimeError, AttributeError, TypeError):
-                viewer.dims.events.current_step.disconnect(cb)
-
-        def _link_time_axes(v1, v2):
-            """Link the time axes of two viewers so stepping one mirrors the other."""
-            with contextlib.suppress(RuntimeError, AttributeError, TypeError):
-                v1.dims.axis_labels = ("t", "YMorphology", "XMorphology")
-                v2.dims.axis_labels = ("t", "YMorphology", "XMorphology")
-
-            v1_id, v2_id = id(v1), id(v2)
-            prev1 = self._time_link_registry.get(v1_id)
-            prev2 = self._time_link_registry.get(v2_id)
-            if prev1:
-                _disconnect_if_connected(v1, prev1)
-            if prev2:
-                _disconnect_if_connected(v2, prev2)
-
-            syncing = {"on": False}
-
-            def _max_t(v) -> int | None:
-                """Return the maximum time index for a viewer."""
-                with contextlib.suppress(
-                    RuntimeError, AttributeError, TypeError
-                ):
-                    return int(v.dims.nsteps[0]) - 1
-                with contextlib.suppress(
-                    RuntimeError, AttributeError, TypeError
-                ):
-                    for lyr in v.layers:
-                        if isinstance(lyr, napari.layers.Image):
-                            return int(lyr.data.shape[0]) - 1
-                return None
-
-            def _clamped_set(dst, t: int) -> int:
-                mt = _max_t(dst)
-                if mt is not None:
-                    t = max(0, min(int(t), mt))
-                _set_time_on_viewer(dst, int(t))
-                return int(t)
-
-            def _mirror_and_fire(src, dst):
-                """Mirror time changes between viewers and trigger callbacks."""
-                if syncing["on"]:
-                    return
-                syncing["on"] = True
-                try:
-                    t = int(src.dims.current_step[0])
-                    t = _clamped_set(dst, t)
-                    with contextlib.suppress(
-                        RuntimeError, AttributeError, TypeError
-                    ):
-                        _on_time_index_changed(self, t)
-                    self.current_time_index = t
-                finally:
-                    syncing["on"] = False
-
-            def on_v1_step(event):
-                """Handle step changes in viewer 1."""
-                _mirror_and_fire(v1, v2)
-
-            def on_v2_step(event):
-                """Handle step changes in viewer 2."""
-                _mirror_and_fire(v2, v1)
-
-            v1.dims.events.current_step.connect(on_v1_step)
-            v2.dims.events.current_step.connect(on_v2_step)
-            self._time_link_registry[v1_id] = on_v1_step
-            self._time_link_registry[v2_id] = on_v2_step
-
-            try:
-                t0 = int(getattr(self, "current_time_index", 0))
-            except (RuntimeError, AttributeError, TypeError, ValueError):
-                t0 = 0
-            _clamped_set(v1, t0)
-            _clamped_set(v2, t0)
-            with contextlib.suppress(RuntimeError, AttributeError, TypeError):
-                _on_time_index_changed(self, t0)
-            self.current_time_index = t0
-
         self._last_labels_layer_ref = None
 
         for lyr in list(self.viewer_1.layers):
@@ -547,7 +579,7 @@ class LayerVisibility:
         self.select_channel_one_all()
 
         try:
-            _link_time_axes(self.viewer_1, self.viewer_2)
+            self._link_time_axes(self.viewer_1, self.viewer_2)
         except (RuntimeError, AttributeError, TypeError) as e:
             LOG.warning("Could not link time axes: %r", e)
 

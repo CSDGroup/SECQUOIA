@@ -6,6 +6,12 @@ frame, so the columns of that frame and mask are recomputed here with the
 same rules: integer-rounded regionprops centroids, objects below
 ``min_mask_size`` are not candidates, and the search radius is the matching
 threshold. Rows other than the edited one keep their assigned labels.
+
+3D update (Module 9): on a (Z, Y, X) volume, object coordinates are
+``(x, y, z)`` exactly as `measure_frame` stores them (x and y rounded, z the
+float centroid), track points are ``(XMorphology, YMorphology,
+ZMorphology)`` and every distance, the assigned one included, uses
+``axis_scale=(1, 1, z_scale)`` like Module 4's matching. 2D is unchanged.
 """
 
 from __future__ import annotations
@@ -14,7 +20,11 @@ import numpy as np
 import pandas as pd
 from skimage.measure import regionprops_table
 
-from SECQUOIA.core.quantification.matching import second_nearest_within
+from SECQUOIA.core import zstack
+from SECQUOIA.core.quantification.matching import (
+    _distance_matrix,
+    second_nearest_within,
+)
 from SECQUOIA.core.quantification.naming import (
     alt_distance_column,
     alt_label_column,
@@ -26,16 +36,38 @@ from SECQUOIA.core.quantification.naming import (
 def frame_centroids(
     labels2d: np.ndarray,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Label ids, integer-rounded ``(x, y)`` centroids and areas of one frame."""
-    props = regionprops_table(
-        np.asarray(labels2d).astype(np.int32, copy=False),
-        properties=("label", "area", "centroid"),
-    )
+    """Label ids, centroids and sizes of one frame (2D) or volume (3D).
+
+    Centroids are integer-rounded ``(x, y)`` for a 2D frame. For a (Z, Y, X)
+    volume they are ``(x, y, z)``: x and y rounded, z the float centroid
+    (the values `measure_frame` stores). Sizes are pixels or voxels.
+    """
+    labels = np.asarray(labels2d).astype(np.int32, copy=False)
+    props = regionprops_table(labels, properties=("label", "area", "centroid"))
     ids = np.asarray(props["label"], dtype=int)
-    xy = np.column_stack(
-        [np.rint(props["centroid-1"]), np.rint(props["centroid-0"])]
-    ).astype(float)
-    return ids, xy, np.asarray(props["area"], dtype=float)
+    if labels.ndim == 3:
+        coords = np.column_stack(
+            [
+                np.rint(props["centroid-2"]),
+                np.rint(props["centroid-1"]),
+                props["centroid-0"],
+            ]
+        ).astype(float)
+    else:
+        coords = np.column_stack(
+            [np.rint(props["centroid-1"]), np.rint(props["centroid-0"])]
+        ).astype(float)
+    return ids, coords, np.asarray(props["area"], dtype=float)
+
+
+def _geometry(main_window, df: pd.DataFrame, xy: np.ndarray):
+    """Track columns and ``axis_scale`` for these centroids: 3D when they have a Z."""
+    if xy.shape[1] == 3 and "ZMorphology" in df.columns:
+        return (
+            ["XMorphology", "YMorphology", "ZMorphology"],
+            (1.0, 1.0, float(zstack.z_scale(main_window))),
+        )
+    return ["XMorphology", "YMorphology"], None
 
 
 def _ensure_columns(df: pd.DataFrame, mask_idx: int) -> None:
@@ -76,19 +108,21 @@ def _refresh_assigned_distances(
     mask_idx: int,
     ids: np.ndarray,
     xy: np.ndarray,
+    columns: list[str],
+    axis_scale,
 ) -> None:
     """Recompute ``nn_dist_px_m*`` for `rows` from their assigned label."""
     labels = _assigned_labels(df, rows, mask_idx)
-    points = df.loc[rows, ["XMorphology", "YMorphology"]].to_numpy(float)
+    points = df.loc[rows, columns].to_numpy(float)
     position = {int(label): i for i, label in enumerate(ids)}
 
     distances = np.full(len(rows), np.nan)
-    for i, label in enumerate(labels):
-        j = position.get(int(label))
-        if label > 0 and j is not None:
-            distances[i] = np.hypot(
-                points[i, 0] - xy[j, 0], points[i, 1] - xy[j, 1]
-            )
+    if len(ids):
+        matrix = _distance_matrix(points, xy[:, : len(columns)], axis_scale)
+        for i, label in enumerate(labels):
+            j = position.get(int(label))
+            if label > 0 and j is not None and np.isfinite(matrix[i, j]):
+                distances[i] = matrix[i, j]
     df.loc[rows, distance_column(mask_idx)] = distances
 
 
@@ -99,23 +133,25 @@ def _refresh_candidates(
     ids: np.ndarray,
     xy: np.ndarray,
     areas: np.ndarray,
+    columns: list[str],
+    axis_scale,
     *,
     threshold: float,
     min_area: float,
 ) -> None:
     """Recompute ``alt_*_m*`` for every row in `rows`."""
     big = areas >= float(min_area)
-    cand_ids, cand_xy = ids[big], xy[big]
+    cand_ids, cand_xy = ids[big], xy[big][:, : len(columns)]
 
     labels = _assigned_labels(df, rows, mask_idx)
-    points = df.loc[rows, ["XMorphology", "YMorphology"]].to_numpy(float)
+    points = df.loc[rows, columns].to_numpy(float)
     position = {int(label): i for i, label in enumerate(cand_ids)}
     assigned_idx = np.array(
         [position.get(int(label), -1) for label in labels], dtype=int
     )
 
     alt_idx, alt_dist = second_nearest_within(
-        points, cand_xy, assigned_idx, threshold
+        points, cand_xy, assigned_idx, threshold, axis_scale=axis_scale
     )
     found = alt_idx >= 0
     alt_labels = np.zeros(len(rows), dtype=int)
@@ -133,6 +169,7 @@ def refresh_distances_and_candidates(main_window, target) -> pd.Index:
     _ensure_columns(df, mask_idx)
 
     ids, xy, areas = frame_centroids(target.labels2d)
+    columns, axis_scale = _geometry(main_window, df, xy)
 
     rows = _rows_at_time(df, target.t, target.row_idx)
     if target.row_idx not in rows:
@@ -143,7 +180,9 @@ def refresh_distances_and_candidates(main_window, target) -> pd.Index:
         & (target.label_id > 0)
     ]
     distance_rows = same_label.union(pd.Index([target.row_idx]))
-    _refresh_assigned_distances(df, distance_rows, mask_idx, ids, xy)
+    _refresh_assigned_distances(
+        df, distance_rows, mask_idx, ids, xy, columns, axis_scale
+    )
 
     _refresh_candidates(
         df,
@@ -152,6 +191,8 @@ def refresh_distances_and_candidates(main_window, target) -> pd.Index:
         ids,
         xy,
         areas,
+        columns,
+        axis_scale,
         threshold=float(getattr(main_window, "threshold", 0) or 0),
         min_area=float(getattr(main_window, "min_mask_size", 0) or 0),
     )

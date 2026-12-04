@@ -1,4 +1,10 @@
-"""Global hotkeys and Qt event filtering for MainWindow."""
+"""Global hotkeys and Qt event filtering for MainWindow.
+
+3D update (Module 8): Ctrl+Shift+Up / Ctrl+Shift+Down (Meta on macOS) are
+application-wide shortcuts, and PageUp / PageDown are bound on the viewer
+canvases only (so text boxes, tables and the help keep their own paging); all
+move the viewers one plane up / down (_step_plane) and do nothing on 2D data. Undo and redo also show the plane of the edit.
+"""
 
 import contextlib
 import logging
@@ -184,6 +190,12 @@ class KeyBindings:
             "Shift+O",
             _guard_if_typing(lambda: open_position_window(self)),
         )
+        add_hotkey_both(
+            "Shift+Up", _guard_if_typing(lambda: self._step_plane(+1))
+        )
+        add_hotkey_both(
+            "Shift+Down", _guard_if_typing(lambda: self._step_plane(-1))
+        )
         add_hotkey(
             "M",
             lambda: self._create_new_mask_id(
@@ -283,7 +295,9 @@ class KeyBindings:
 
             t_last = getattr(self, "_last_labels_layer_t", None)
             if t_last is not None:
-                self._goto_time_for_history(t_last)
+                self._goto_time_for_history(
+                    t_last, getattr(self, "_last_labels_layer_z", None)
+                )
 
             self.undo_labels_edit(layer)
 
@@ -298,7 +312,9 @@ class KeyBindings:
 
             t_last = getattr(self, "_last_labels_layer_t", None)
             if t_last is not None:
-                self._goto_time_for_history(t_last)
+                self._goto_time_for_history(
+                    t_last, getattr(self, "_last_labels_layer_z", None)
+                )
 
             self.redo_labels_edit(layer)
 
@@ -316,6 +332,16 @@ class KeyBindings:
         install_alt_plus_minus_brush_resize(self, step=1, accel=5)
         self._install_arrow_event_filter()
         self._global_hotkeys_installed = True
+
+    def _step_plane(self, step: int) -> None:
+        """Move viewer_1 by step planes (clamped); the viewer link moves viewer_2. 2D: nothing."""
+        viewer = self.viewer_1
+        if viewer.dims.ndim != 4:
+            return
+        z = int(viewer.dims.current_step[1]) + int(step)
+        z = max(0, min(z, int(viewer.dims.nsteps[1]) - 1))
+        if z != int(viewer.dims.current_step[1]):
+            viewer.dims.set_current_step(1, z)
 
     def _active_viewer_and_tools(self):
         """Return (viewer, tool_strip) for the viewer whose canvas has focus."""
@@ -680,8 +706,20 @@ def setup_key_bindings_curation(main_window) -> None:
             if event is not None:
                 event.handled = True
 
+        def plane_up(viewer, event=None):
+            main_window._step_plane(+1)
+            if event is not None:
+                event.handled = True
+
+        def plane_down(viewer, event=None):
+            main_window._step_plane(-1)
+            if event is not None:
+                event.handled = True
+
         v.bind_key("Left", go_left, overwrite=True)
         v.bind_key("Right", go_right, overwrite=True)
+        v.bind_key("PageUp", plane_up, overwrite=True)
+        v.bind_key("PageDown", plane_down, overwrite=True)
 
         try:
             parent = v.window._qt_window

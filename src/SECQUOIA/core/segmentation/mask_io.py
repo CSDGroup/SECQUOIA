@@ -5,6 +5,15 @@
 ``load_masks`` has the new keyword-only arguments ``z_values`` and
 ``always_4d``. Labels are kept as stored; the "binary mask" test (only 0 and
 one other value) runs once per time point over all its planes.
+
+3D update (Module 9): saving understands the corrected slices of a 3D
+experiment, ``(mask, t, z)`` with ``z`` the plane index. Only the file of the
+edited plane (same ``_tNNNNN_`` and ``_zNNN_`` tokens) is written, or created
+when missing; the plane number comes from ``main_window.z_values``. Masks are
+loaded on the image planes, so a plane index always names the plane of the
+images. A 2D entry ``(mask, t)`` behaves as before. ``find_exact_mask`` has
+the optional ``z_file`` argument and ``labels_plane_from_container`` returns
+the 2D plane to write.
 """
 
 import concurrent.futures
@@ -18,7 +27,11 @@ import imageio.v2 as imageio
 import numpy as np
 from skimage.measure import label
 
-from SECQUOIA.core.zstack import filename_z_number, plane_index
+from SECQUOIA.core.zstack import (
+    filename_z_number,
+    plane_index,
+    plane_number,
+)
 from SECQUOIA.utils.io_reload import (
     READ_ERRORS,
     raise_if_cancelled,
@@ -434,24 +447,50 @@ def labels2d_from_container(
     return None
 
 
+def labels_plane_from_container(
+    labels_container, mask_idx_1based: int, t_idx: int, z_idx: int | None
+) -> np.ndarray | None:
+    """Return the 2D plane to write for (mask, t, z), or None.
+
+    A (H, W) frame is returned as is (``z_idx`` ignored). A (Z, H, W) volume
+    gives plane ``z_idx`` when it is a valid index, else None: a whole volume
+    is never written into one file.
+    """
+    frame = labels2d_from_container(labels_container, mask_idx_1based, t_idx)
+    if frame is None:
+        return None
+    frame = np.asarray(frame)
+    if frame.ndim == 2:
+        return frame
+    if frame.ndim == 3 and z_idx is not None and 0 <= z_idx < frame.shape[0]:
+        return frame[z_idx]
+    return None
+
+
 def find_exact_mask(
     dirpath: str,
     pos_name: str,
     t_file: int,
     image_format: str,
+    z_file: int | None = None,
 ) -> str | None:
     """Locate the exact original mask file (of ``image_format``) matching pos_name and t_file.
 
     Matches names that:
     - start with '<pos_name>_'
     - contain '_tNNNNN_'
+    - when ``z_file`` is given, have the plane number ``z_file`` in '_zNNN'
+
+    Names are scanned in sorted order, so the result is deterministic.
     """
     patt_mid = f"_t{t_file:05d}_"
     try:
-        for name in os.listdir(dirpath):
+        for name in sorted(os.listdir(dirpath)):
             if not name.lower().endswith(f".{image_format}"):
                 continue
             if not name.startswith(pos_name + "_"):
+                continue
+            if z_file is not None and filename_z_number(name) != z_file:
                 continue
             if patt_mid in name:
                 return os.path.join(dirpath, name)
@@ -519,7 +558,12 @@ def save_masks_incremental(main_window) -> None:
     saved = 0
     errors = 0
 
-    for mask_idx, t_idx in corrected:
+    z_values = list(getattr(main_window, "z_values", None) or [])
+
+    for entry in corrected:
+        mask_idx, t_idx, *rest = entry
+        z_idx = rest[0] if rest else None
+        where = f"t={t_idx}" if z_idx is None else f"t={t_idx}, z={z_idx}"
         # Validate mask index
         if mask_idx < 1 or mask_idx > n_masks:
             LOG.warning(
@@ -541,10 +585,19 @@ def save_masks_incremental(main_window) -> None:
                 continue
 
         # Labels slice
-        labels2d = labels2d_from_container(labels_container, mask_idx, t_idx)
+        labels2d = labels_plane_from_container(
+            labels_container, mask_idx, t_idx, z_idx
+        )
         if labels2d is None:
-            LOG.warning("Skip: no labels for mask %s, t=%s.", mask_idx, t_idx)
+            LOG.warning(
+                "Skip: no 2D labels plane for mask %s, %s.", mask_idx, where
+            )
             continue
+
+        # Plane number of the file (3D entries only)
+        z_file = None
+        if z_idx is not None:
+            z_file = plane_number(z_idx, z_values)
 
         # Map to t-file number
         try:
@@ -556,10 +609,13 @@ def save_masks_incremental(main_window) -> None:
         image_format = str(getattr(main_window, "image_format", "png")).lstrip(
             "."
         )
-        out_path = find_exact_mask(pos_dir, pos, t_file, image_format)
+        out_path = find_exact_mask(
+            pos_dir, pos, t_file, image_format, z_file=z_file
+        )
         if out_path is None:
+            z_token = "z001" if z_file is None else f"z{z_file:03d}"
             out_path = fallback_mask_filename(
-                pos_dir, pos, t_file, image_format
+                pos_dir, pos, t_file, image_format, z_token=z_token
             )
 
         # Write image as uint16 labels
@@ -571,18 +627,16 @@ def save_masks_incremental(main_window) -> None:
                 lambda p, _arr=arr: imageio.imwrite(p, _arr), out_path
             )
             LOG.debug(
-                "Wrote corrected mask %s, t_idx=%s (t_file=%s) -> %s",
+                "Wrote corrected mask %s, %s (t_file=%s) -> %s",
                 mask_idx,
-                t_idx,
+                where,
                 t_file,
                 out_path,
             )
-            saved_ok.add((mask_idx, t_idx))
+            saved_ok.add(entry)
             saved += 1
         except (RuntimeError, AttributeError, TypeError, ValueError) as e:
-            LOG.error(
-                "Error writing mask %s, t_idx=%s: %s", mask_idx, t_idx, e
-            )
+            LOG.error("Error writing mask %s, %s: %s", mask_idx, where, e)
             errors += 1
 
     if hasattr(main_window, "_corrected_slices"):
