@@ -1,13 +1,27 @@
-"""The control row are located above ."""
+"""The control row are located above .
+
+3D update: a Z row (label, slider, info text) sits between the control row
+and the view. `set_z_controls` shows it for a 3D stack and hides it for 2D;
+moving the slider emits `z_changed`.
+"""
 
 from __future__ import annotations
 
 import contextlib
 import logging
+from collections.abc import Sequence
 
-from qtpy.QtCore import Signal
-from qtpy.QtWidgets import QHBoxLayout, QVBoxLayout, QWidget
+from qtpy.QtCore import Qt, Signal
+from qtpy.QtWidgets import (
+    QHBoxLayout,
+    QLabel,
+    QSlider,
+    QVBoxLayout,
+    QWidget,
+)
 
+from SECQUOIA.core import zstack
+from SECQUOIA.core.zstack import ZRange
 from SECQUOIA.gui.cell_inspector.levels_bar import LevelsBar
 from SECQUOIA.gui.cell_inspector.view import InspectorView
 from SECQUOIA.gui.main_window.viewer_contrast import ViewerContrast
@@ -24,6 +38,7 @@ class InspectorPane(QWidget):
     masks_changed = Signal(object)
     opacity_changed = Signal(float)
     context_menu_requested = Signal(object)
+    z_changed = Signal(int)
 
     def __init__(self, widget_source, parent: QWidget | None = None):
         """`widget_source` is the main window, used only to build the widgets."""
@@ -45,10 +60,23 @@ class InspectorPane(QWidget):
         self.mask_combo = None
         self.opacity_slider = None
 
+        self._z_row = QWidget()
+        z_layout = QHBoxLayout(self._z_row)
+        z_layout.setContentsMargins(0, 0, 0, 0)
+        z_layout.setSpacing(4)
+        self.z_slider = QSlider(Qt.Orientation.Horizontal)
+        self.z_slider.valueChanged.connect(self.z_changed)
+        self.z_info = QLabel()
+        z_layout.addWidget(QLabel("Z"))
+        z_layout.addWidget(self.z_slider, 1)
+        z_layout.addWidget(self.z_info)
+        self._z_row.hide()
+
         layout = QVBoxLayout(self)
         layout.setContentsMargins(2, 2, 2, 2)
         layout.setSpacing(3)
         layout.addWidget(self._controls)
+        layout.addWidget(self._z_row)
         layout.addWidget(self.view, 1)
 
         self.rebuild_controls()
@@ -84,6 +112,39 @@ class InspectorPane(QWidget):
 
         self._restore(keep_channel, keep_mask, keep_opacity)
         self._connect_controls()
+
+    def set_z_controls(
+        self,
+        n_planes: int | None,
+        z: int = 0,
+        z_range: ZRange | None = None,
+        plane_numbers: Sequence[int] | None = None,
+    ) -> None:
+        """Show the Z row for `n_planes` planes at plane `z`, or hide it.
+
+        The label shows file plane numbers (`plane_numbers[i]`) when given,
+        else `i + 1`; the slider itself stays 0-based.
+        """
+        if n_planes is None:
+            self._z_row.hide()
+            return
+        self.z_slider.blockSignals(True)
+        self.z_slider.setRange(0, n_planes - 1)
+        self.z_slider.setValue(z)
+        self.z_slider.blockSignals(False)
+
+        def shown(i: int) -> int | None:
+            if plane_numbers is None:
+                return i + 1
+            return zstack.plane_number(i, plane_numbers)
+
+        text = f"plane {shown(z)}"
+        if z_range is not None and z_range.first is not None:
+            text += f" | object {shown(z_range.first)}-{shown(z_range.last)}"
+        if z_range is not None and z_range.gaps:
+            text += " | gap " + ",".join(str(shown(g)) for g in z_range.gaps)
+        self.z_info.setText(text)
+        self._z_row.show()
 
     def _build_mask_widgets(self):
         """Build the M: dropdown with the viewer's own builder."""

@@ -1,13 +1,30 @@
-"""Connects the main window to the inspector window."""
+"""Connects the main window to the inspector window.
+
+3D update: for a 3D stack each panel shows one plane and a Z slider over the
+whole stack. The plane comes from `opening_plane()`: the track point's plane
+(`ZMorphology`, rounded) of the selected Tree-ID (`main_window.ident`; after a
+division the selected track's row), else the middle of the object, else the
+viewer's plane. A plane chosen with the slider is kept until the Tree-ID,
+track or time point changes. The object's planes and gaps
+(`zstack.object_z_range()` over the masks the panel draws) are cached per
+Tree-ID, track, time point, masks and the row's label ids, so camera moves
+do not recompute them; a mask edit or a source refresh clears the cache.
+Every request, prefetched ones included, carries the plane; 2D requests keep
+`z_index=None`.
+"""
 
 from __future__ import annotations
 
 import contextlib
 import logging
+import math
 from dataclasses import dataclass, field
 
+import pandas as pd
 from qtpy.QtCore import QObject, QThreadPool, QTimer
 
+from SECQUOIA.core import zstack
+from SECQUOIA.core.zstack import ZRange
 from SECQUOIA.gui.cell_inspector.camera_link import NapariCameraLink
 from SECQUOIA.gui.cell_inspector.frame_source import (
     CropRequest,
@@ -34,6 +51,40 @@ NO_CHANNEL_MESSAGE = "No channel loaded"
 NO_VIEW_MESSAGE = "Waiting for the viewer"
 
 
+def opening_plane(
+    z_range: ZRange, track_plane, viewer_z: int | None, n_planes: int
+) -> int:
+    """The plane a panel opens on, clipped into ``0 ... n_planes - 1``.
+
+    With an object, the track point's plane when it is a finite number, else
+    the middle of the object; without an object, the viewer's plane, else 0.
+    """
+    if z_range.first is not None:
+        try:
+            plane = float(track_plane)
+        except (TypeError, ValueError):
+            plane = math.nan
+        if math.isfinite(plane):
+            z = int(round(plane))
+        else:
+            z = (z_range.first + z_range.last) // 2
+    else:
+        z = 0 if viewer_z is None else int(viewer_z)
+    return min(max(z, 0), n_planes - 1)
+
+
+def _row_key(row, columns) -> tuple:
+    """The row's values in these columns, missing or NaN ones as None.
+
+    None compares equal to itself where NaN does not, so the key of an
+    unchanged row stays the same from one render to the next.
+    """
+    if row is None:
+        return tuple(None for _ in columns)
+    values = (row.get(column) for column in columns)
+    return tuple(None if pd.isna(value) else value for value in values)
+
+
 @dataclass
 class PaneState:
     """What the controller remembers for one view."""
@@ -42,6 +93,8 @@ class PaneState:
     dispatcher: CropDispatcher
     levels: dict[str, tuple[float, float]] = field(default_factory=dict)
     ranges: dict[str, tuple[float, float]] = field(default_factory=dict)
+    z_key: tuple | None = None
+    z_choice: int | None = None
 
 
 class CellInspectorController(QObject):
@@ -64,6 +117,7 @@ class CellInspectorController(QObject):
         self._states: dict[InspectorPane, PaneState] = {}
         self._time_connection = None
         self._label_connections: list[tuple[object, object]] = []
+        self._z_ranges: dict[tuple, ZRange] = {}
 
         self._edit_timer = QTimer(self)
         self._edit_timer.setSingleShot(True)
@@ -94,6 +148,7 @@ class CellInspectorController(QObject):
         pane.channel_changed.connect(lambda _c, p=pane: self.render_pane(p))
         pane.masks_changed.connect(lambda _m, p=pane: self.render_pane(p))
         pane.opacity_changed.connect(pane.view.set_overlay_opacity)
+        pane.z_changed.connect(lambda z, p=pane: self._on_z_chosen(p, z))
 
         pane.view.set_overlay_opacity(pane.current_opacity())
         self.render_pane(pane)
@@ -217,6 +272,7 @@ class CellInspectorController(QObject):
             width=size,
             height=size,
             mask_numbers=pane.current_masks(),
+            z_index=self._pane_plane(state, pane),
         )
         state.dispatcher.request(request, self._prefetch_requests(request))
 
@@ -237,9 +293,91 @@ class CellInspectorController(QObject):
                         width=request.width,
                         height=request.height,
                         mask_numbers=request.mask_numbers,
+                        z_index=request.z_index,
                     )
                 )
         return ahead
+
+    def _selected_track_row(self, t: int):
+        """The selected Tree-ID's track row at time point t, or None.
+
+        After a division, the row of the selected track is used, else the
+        first row of the tree at t.
+        """
+        df = getattr(self._main_window, "track_df", None)
+        ident = getattr(self._main_window, "ident", None)
+        if df is None or ident is None:
+            return None
+        rows = df[
+            (df["Identification"].astype(str) == str(ident)) & (df["t"] == t)
+        ]
+        if rows.empty:
+            return None
+        track = getattr(self._main_window, "current_TrackNumber_plot", None)
+        selected = rows[rows["TrackNumber"] == track]
+        return (rows if selected.empty else selected).iloc[0]
+
+    def _object_z_range(self, t: int, masks: tuple[int, ...], row) -> ZRange:
+        """Planes of the row's object in the masks drawn.
+
+        Cached per Tree-ID, track, time point, masks and the row's label ids
+        (a relinked track point gets its new object's planes), until a mask
+        edit or a source refresh.
+        """
+        if row is None:
+            return ZRange(None, None, ())
+        label_ids = _row_key(row, [f"label_id_m{mask}" for mask in masks])
+        key = (
+            _row_key(row, ("Identification", "TrackNumber")),
+            t,
+            masks,
+            label_ids,
+        )
+        known = self._z_ranges.get(key)
+        if known is not None:
+            return known
+        objects = []
+        for mask, label in zip(masks, label_ids, strict=True):
+            stack = self._source.mask_stack(mask)
+            if stack is not None and 0 <= t < len(stack):
+                objects.append((stack[t], label))
+        self._z_ranges[key] = zstack.object_z_range(objects)
+        return self._z_ranges[key]
+
+    def _pane_plane(self, state: PaneState, pane: InspectorPane) -> int | None:
+        """The plane a panel shows, after setting its Z row; None in 2D."""
+        if not zstack.is_3d(self._main_window):
+            pane.set_z_controls(None)
+            return None
+        t = self._current_time()
+        n_planes = len(self._main_window.z_values)
+        row = self._selected_track_row(t)
+        z_range = self._object_z_range(t, pane.current_masks(), row)
+
+        key = (*_row_key(row, ("Identification", "TrackNumber")), t)
+        if state.z_key != key:
+            state.z_key, state.z_choice = key, None
+        if state.z_choice is None:
+            z = opening_plane(
+                z_range,
+                None if row is None else row.get("ZMorphology"),
+                zstack.current_z(self._viewer()),
+                n_planes,
+            )
+        else:
+            z = state.z_choice
+        pane.set_z_controls(
+            n_planes, z, z_range, plane_numbers=self._main_window.z_values
+        )
+        return z
+
+    def _on_z_chosen(self, pane: InspectorPane, z: int) -> None:
+        """Keep the plane chosen with a panel's Z slider and redraw it."""
+        state = self._states.get(pane)
+        if state is None:
+            return
+        state.z_choice = int(z)
+        self.render_pane(pane)
 
     def _on_tile_ready(self, pane: InspectorPane, result: CropResult) -> None:
         """Show a finished tile and line it up with the viewer."""
@@ -375,6 +513,7 @@ class CellInspectorController(QObject):
     def _apply_label_edit(self) -> None:
         """Read the masks again after an edit."""
         self._source.invalidate()
+        self._z_ranges.clear()
         self.render()
 
     def _on_panel_closed(self) -> None:
@@ -391,6 +530,7 @@ class CellInspectorController(QObject):
     def refresh_sources(self) -> None:
         """Rebuild the controls after the channels or masks changed."""
         self._source.invalidate()
+        self._z_ranges.clear()
         self._panel.rebuild_all_controls()
         self.attach_viewers()
         self.render()

@@ -1,4 +1,8 @@
-"""Reads the image and mask crops off the loaded stacks."""
+"""Reads the image and mask crops off the loaded stacks.
+
+3D update: a `CropRequest` can carry `z_index`; the tile is then cut from
+that one plane of a (T, Z, Y, X) stack. Without it, 2D behaves as before.
+"""
 
 from __future__ import annotations
 
@@ -26,6 +30,7 @@ class CropRequest:
     width: int
     height: int
     mask_numbers: tuple[int, ...] = field(default=())
+    z_index: int | None = None
 
 
 @dataclass(frozen=True)
@@ -38,8 +43,10 @@ class CropResult:
     window: CropWindow
 
 
-def _plane(stack, time_index: int) -> np.ndarray | None:
-    """Return one frame of a stack, or None if it is not there."""
+def _plane(
+    stack, time_index: int, z_index: int | None = None
+) -> np.ndarray | None:
+    """Return one frame of a stack (one plane when `z_index` is given)."""
     if stack is None:
         return None
     try:
@@ -50,7 +57,10 @@ def _plane(stack, time_index: int) -> np.ndarray | None:
         return None
 
     try:
-        frame = np.asarray(stack[time_index])
+        if z_index is None:
+            frame = np.asarray(stack[time_index])
+        else:
+            frame = np.asarray(stack[time_index, z_index])
     except (IndexError, ValueError, TypeError) as exc:
         LOG.debug("cell inspector: unreadable frame %s: %s", time_index, exc)
         return None
@@ -101,7 +111,7 @@ class FrameSource:
             if isinstance(images, dict)
             else None
         )
-        frame = _plane(stack, request.time_index)
+        frame = _plane(stack, request.time_index, request.z_index)
         if frame is None:
             return None
 
@@ -120,7 +130,9 @@ class FrameSource:
         labels: list[tuple[int, np.ndarray]] = []
         for mask_number in request.mask_numbers:
             label_frame = _plane(
-                self.mask_stack(mask_number), request.time_index
+                self.mask_stack(mask_number),
+                request.time_index,
+                request.z_index,
             )
             if label_frame is not None and label_frame.shape == frame.shape:
                 labels.append(
