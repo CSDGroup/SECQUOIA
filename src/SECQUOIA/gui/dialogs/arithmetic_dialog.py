@@ -6,7 +6,10 @@ dilation spans (``z_scale``). Without a Z step or pixel size, a 3D run writes
 nothing and the log (and the preview) names the missing variable. A 3D result
 is saved one PNG per plane (``_zNNN`` token, from ``main_window.z_values``).
 The preview shows the plane displayed in viewer 1, computed on the preview
-window plus a margin of the larger dilation, on all planes.
+window plus a margin of the larger dilation, on all planes. The masks of the
+other positions are read on the plane list (``main_window.z_values``), so a
+plane without mask file is an empty plane in its place; in 2D they are read
+as before.
 """
 
 from __future__ import annotations
@@ -213,7 +216,7 @@ def _resolve_position_masks(
     """Return the (mask_a, mask_b) stacks for one position.
 
     The current position reuses the stacks already held in memory; every
-    other position is read back from disk.
+    other position is read back from disk, on the plane list in 3D.
     """
     if pos == current_pos:
         mask_b = (
@@ -223,12 +226,16 @@ def _resolve_position_masks(
         )
         return main_window.labels[cfg.m1_idx_1based - 1], mask_b
 
+    kwargs = {}
+    if zstack.is_3d(main_window):
+        kwargs["z_values"] = main_window.z_values
     stacks = load_masks(
         seg_paths_selected,
         pos_name,
         main_window.image_format,
         t_file_min=t_file_min,
         t_file_max=t_file_max,
+        **kwargs,
     )
     if not isinstance(stacks, list | tuple) or not stacks:
         return None, None

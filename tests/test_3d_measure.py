@@ -1,6 +1,5 @@
 """Tests of the 3D (Z, Y, X) measuring engine in measure.py."""
 
-import logging
 from types import SimpleNamespace
 
 import numpy as np
@@ -198,39 +197,6 @@ def test_2d_frame_unchanged():
     for row in rows:
         assert not any(key.startswith("ZMorphology") for key in row)
         assert set(row) == keys
-
-
-@pytest.mark.parametrize(
-    ("image_shape", "mask_shape"),
-    [
-        ((2, 4, 8, 9), (2, 5, 8, 9)),
-        ((2, 8, 9), (2, 5, 8, 9)),
-        ((2, 5, 8, 9), (2, 8, 9)),
-    ],
-    ids=["other_planes", "2d_image_3d_mask", "3d_image_2d_mask"],
-)
-def test_mismatched_image_volume_is_skipped(
-    monkeypatch, caplog, image_shape, mask_shape
-):
-    """In a 3D dataset, a channel whose frame shape differs from the mask
-    (other planes, 2D image, or 2D mask) is skipped with one warning."""
-    monkeypatch.delenv(Z_STEP_ENV, raising=False)
-    monkeypatch.delenv(PIXEL_SIZE_ENV, raising=False)
-    labels, _ = _two_object_volume()
-    if len(mask_shape) == 3:
-        labels = labels[2]
-    window = _main_window_3d(
-        {"w01": np.zeros(image_shape, dtype=np.float32)},
-        [np.stack([labels, labels])],
-        [1, 2, 3, 4, 5],
-    )
-    with caplog.at_level(logging.WARNING):
-        rows = _measure_rows(window)
-    assert len(rows) == 4
-    assert all("AreaMorphologyM1" in row for row in rows)
-    assert not any("MeanNoBgCorrectedCh01M1" in row for row in rows)
-    named = [r for r in caplog.records if "w01" in r.getMessage()]
-    assert len(named) == 1
 
 
 def _edge_volume():

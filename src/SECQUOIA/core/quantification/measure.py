@@ -7,17 +7,15 @@ the Z centroid is written to the ``ZMorphology`` columns. Perimeter,
 orientation and eccentricity exist only in 2D, so they stay empty for
 volumes. The axis lengths of a volume count one Z plane as `z_scale`
 pixels (the Z step in pixels); the voxel count, centroid and intensities
-do not use it. A channel whose frame has another shape than the labels
-(another number of planes, a 2D frame against a volume, or a volume
-against 2D masks in a 3D dataset) is skipped, with one warning per
-channel. 2D data is measured as before.
+do not use it. In a 3D dataset the image volumes are measured as they are:
+since the loading correction, images and masks are loaded on the same
+planes, so they always have the same shape. 2D data is measured as before.
 Four values exist only for volumes: the volume in cubic micrometres, the
 sphericity (1 for a perfect ball, lower for flat or elongated objects),
 the number of Z planes the object spans, and whether it touches the first
 or last plane. They are stored in ``FrameMeasurements.extra``.
 """
 
-import logging
 from dataclasses import dataclass
 
 import numpy as np
@@ -43,8 +41,6 @@ from SECQUOIA.core.quantification.naming import (
     label_column,
 )
 from SECQUOIA.core.quantification.progress import ProgressReporter
-
-LOG = logging.getLogger(__name__)
 
 # Regionprops properties measured once per (mask, frame); channel independent.
 SHAPE_PROPERTIES = (
@@ -450,20 +446,14 @@ def _active_layers_at(
     t: int,
     layer_frames: list[int],
     layer_flags: list,
-    labels_shape: tuple | None = None,
     dataset_3d: bool = False,
-    warned: set | None = None,
 ) -> tuple[list[int], list[np.ndarray]]:
     """Which layers have a usable frame at `t`, and their images.
 
-    When the labels are 3D or the dataset is 3D (`dataset_3d`), a layer
-    whose frame shape differs from `labels_shape` (including a 2D frame
-    against a volume) is skipped; its channel is named once in `warned`.
-    Otherwise the frame is read as a 2D image.
+    In a 3D dataset (`dataset_3d`) the frame is the (Z, Y, X) volume as
+    loaded, which has the shape of the mask volume. Otherwise the frame is
+    read as a 2D image.
     """
-    check_shape = dataset_3d or (
-        labels_shape is not None and len(labels_shape) == 3
-    )
     active_idx: list[int] = []
     images: list[np.ndarray] = []
 
@@ -473,25 +463,9 @@ def _active_layers_at(
         if not _is_frame_present(layer_flags[i], t, layer_frames[i]):
             continue
         image = layer.stack[t]
-        if check_shape:
-            mismatch = image is not None and np.shape(image) != tuple(
-                labels_shape
-            )
-        else:
+        if not dataset_3d:
             image = _as_2d_image(image)
-            mismatch = False
         if image is None:
-            continue
-        if mismatch:
-            if warned is not None and layer.channel not in warned:
-                warned.add(layer.channel)
-                LOG.warning(
-                    "[3D] Channel %s: image volume %s differs from "
-                    "the mask volume %s. Skipping this channel.",
-                    layer.channel,
-                    image.shape,
-                    tuple(labels_shape),
-                )
             continue
         active_idx.append(i)
         images.append(image)
@@ -518,7 +492,6 @@ def measure_objects(
     ]
     rows: list[dict] = []
     geometry = zstack.measurement_geometry(main_window)
-    warned_channels: set = set()
 
     for mask_idx, raw_stack in label_entries:
         label_stack = _ensure_int_labels(raw_stack)
@@ -552,9 +525,7 @@ def measure_objects(
                     t=t,
                     layer_frames=layer_frames,
                     layer_flags=layer_flags,
-                    labels_shape=labels.shape,
                     dataset_3d=bool(geometry),
-                    warned=warned_channels,
                 )
 
                 measurements = measure_frame(labels, images, **geometry)

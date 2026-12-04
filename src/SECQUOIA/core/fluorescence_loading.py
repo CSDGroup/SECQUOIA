@@ -4,7 +4,9 @@
 channels are detected first and stored in ``main_window.z_values``. With a
 single plane the 2D path is unchanged. A 3D channel gets one (T, Z, H, W)
 memmap and one decode task per plane. ``image_present`` stays per time point;
-``image_present_tz`` keeps the per-plane flags.
+``image_present_tz`` keeps the per-plane flags. ``image_plane_numbers()``
+gives the same plane list from the file names alone, so the masks can be
+loaded on the image planes while the images are still loading.
 """
 
 from __future__ import annotations
@@ -33,7 +35,7 @@ from SECQUOIA.utils.timing import (
 
 LOG = logging.getLogger(__name__)
 
-__all__ = ["load_fl_channels"]
+__all__ = ["image_plane_numbers", "load_fl_channels"]
 
 
 def load_fl_channels(main_window, progress_cb=None) -> None:
@@ -119,6 +121,13 @@ def load_fl_channels(main_window, progress_cb=None) -> None:
             progress(1.0, f"Loading FL… {done_frames}/{total_frames}")
         else:
             progress(1.0, f"Loading FL… {channels_done}/{n_channels} channels")
+
+
+def image_plane_numbers(
+    main_window, t_file_min: int, t_file_max: int
+) -> list[int]:
+    """Sorted plane numbers of the image files of all channels (``[1]`` if none)."""
+    return _detect_z_values(main_window, t_file_min, t_file_max)[0]
 
 
 def _resolve_progress_callback(progress_cb):

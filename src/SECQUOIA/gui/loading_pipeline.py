@@ -1,4 +1,11 @@
-"""Loading an experiment and showing it in the viewers."""
+"""Loading an experiment and showing it in the viewers.
+
+3D update (loading correction): every mask load goes through
+``_load_masks_on_image_planes()``, which passes the image plane list to
+``load_masks()`` in 3D, so masks and images always have the same shape (a
+plane without mask file is an empty plane in its place). In 2D,
+``load_masks()`` is called as before.
+"""
 
 from __future__ import annotations
 
@@ -22,7 +29,10 @@ from SECQUOIA.core.basic_correction import (
     _prepare_basic_correction_inputs,
     apply_basic_correction,
 )
-from SECQUOIA.core.fluorescence_loading import load_fl_channels
+from SECQUOIA.core.fluorescence_loading import (
+    image_plane_numbers,
+    load_fl_channels,
+)
 from SECQUOIA.core.gap_filling import add_missing_rows
 from SECQUOIA.core.memmap_store import cleanup_memmaps, mask_file_allocator
 from SECQUOIA.core.project_state import save_track_df
@@ -248,6 +258,28 @@ def _start_position_preloader(main_window) -> None:
     QTimer.singleShot(0, lambda: ask_to_preload(main_window))
 
 
+def _load_masks_on_image_planes(
+    main_window, seg_input, t_file_min: int, t_file_max: int, **kwargs
+):
+    """Load the masks of the current position, on the image planes in 3D.
+
+    The plane list is read from the image file names, so this can run while
+    the images are still loading. In 2D, ``load_masks()`` gets no plane list.
+    ``kwargs`` are passed on to ``load_masks()``.
+    """
+    planes = image_plane_numbers(main_window, t_file_min, t_file_max)
+    if len(planes) > 1:
+        kwargs["z_values"] = planes
+    return load_masks(
+        seg_input,
+        main_window.position_selection,
+        main_window.image_format,
+        t_file_min=t_file_min,
+        t_file_max=t_file_max,
+        **kwargs,
+    )
+
+
 def _load_data(main_window) -> None:
     """Load fluorescence images and masks for the current position, then
     measure it (or reuse cached measurements) and refresh the viewer."""
@@ -307,12 +339,11 @@ def _load_data(main_window) -> None:
     )
 
     future_segmentation = executor.submit(
-        run.wrap_timed("load_masks", load_masks),
+        run.wrap_timed("load_masks", _load_masks_on_image_planes),
+        main_window,
         seg_input,
-        main_window.position_selection,
-        main_window.image_format,
-        t_file_min=t_file_min,
-        t_file_max=t_file_max,
+        t_file_min,
+        t_file_max,
         alloc=mask_file_allocator(main_window),
     )
 
@@ -693,12 +724,11 @@ def _load_position_inputs(staging, segmentation_paths, tmin: int, tmax: int):
     try:
         load_fl_channels(staging, stage(0.0, 0.5))
         failed_masks: list = []
-        staging.labels = load_masks(
+        staging.labels = _load_masks_on_image_planes(
+            staging,
             segmentation_paths,
-            staging.position_selection,
-            staging.image_format,
-            t_file_min=tmin,
-            t_file_max=tmax,
+            tmin,
+            tmax,
             max_workers=getattr(staging, "fl_max_workers", None),
             cancel=gate,
             failed=failed_masks,
@@ -919,12 +949,11 @@ def _process_one_position(
 
         if staging is None:
             future_masks = executor.submit(
-                load_masks,
+                _load_masks_on_image_planes,
+                main_window,
                 getattr(main_window, "segmentation_paths", []),
-                ppath,
-                main_window.image_format,
-                t_file_min=tmin,
-                t_file_max=tmax,
+                tmin,
+                tmax,
                 alloc=mask_file_allocator(main_window),
             )
 
@@ -1163,12 +1192,11 @@ def _load_images_and_masks(
             cb_fl,
         )
         future_seg = executor.submit(
-            run.wrap_timed("load_masks", load_masks),
+            run.wrap_timed("load_masks", _load_masks_on_image_planes),
+            main_window,
             seg_input,
-            main_window.position_selection,
-            main_window.image_format,
-            t_file_min=t_file_min,
-            t_file_max=t_file_max,
+            t_file_min,
+            t_file_max,
             alloc=mask_file_allocator(main_window),
         )
         _wait_while_pumping({future_fl, future_seg})
