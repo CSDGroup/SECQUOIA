@@ -3,13 +3,15 @@
 The module-scoped fixture ``loaded`` writes a 3D experiment in the documented
 tTt layout (3 time points, 8 planes, 48 x 48 px, two cells with a nucleus
 each), builds the real ``MainWindow`` offscreen, loads the experiment through
-``run_loading`` and yields the loaded window. The 10 tests then check, in
-order, that the 3D modules work together in that window.
+``run_loading`` and yields the loaded window. The first 10 tests then check, in
+order, that the 3D modules work together in that window. Four more tests check
+that a click on a cell shows the plane of its track point.
 """
 
 import hashlib
 import re
 import time
+import types
 from pathlib import Path
 
 import imageio.v2 as imageio
@@ -518,9 +520,135 @@ def test_3d_features_are_offered_and_2d_only_columns_are_empty(loaded):
         "TouchesZEdge",
     }
     assert wanted <= set(window._feature_defs)
+    assert not {"PerimeterMorphology", "Eccentricity", "Orientation"} & set(
+        window._feature_defs
+    )
 
     pattern = re.compile(r"(PerimeterMorphology|Eccentricity|Orientation)M\d+")
     columns = [c for c in df.columns if pattern.fullmatch(str(c))]
     assert columns, "no 2D-only column in track_df"
     for column in columns:
         assert df[column].isna().all(), column
+
+
+def _planes(window):
+    """Return the plane shown in viewer_1 and viewer_2."""
+    return (
+        window.viewer_1.dims.current_step[1],
+        window.viewer_2.dims.current_step[1],
+    )
+
+
+def _plane_zero(window, app):
+    """Show plane 0 in both viewers and give the window the folder list the loader sets."""
+    window.folder_list = [str(window.folder)]
+    window.viewer_1.dims.set_current_step(1, 0)
+    app.processEvents()
+    assert _planes(window) == (0, 0)
+
+
+@pytest.mark.gui
+def test_a_plot_click_shows_the_track_point_plane(loaded, monkeypatch):
+    """A click in a dynamics plot moves both viewers to the clicked cell's plane."""
+    from qtpy.QtCore import Qt
+
+    from SECQUOIA.gui.main_window import mouse_bindings
+
+    window, app, _ = loaded
+    select(window, 2, 0)
+    _plane_zero(window, app)
+    monkeypatch.setattr(
+        mouse_bindings, "_map_click_to_data_coords", lambda *a: (1.0, 0.0)
+    )
+    event = types.SimpleNamespace(button=lambda: Qt.LeftButton)
+    mouse_bindings.on_plot_single_click(window, window.plot_widget_1, 1, event)
+    app.processEvents()
+    assert _planes(window) == (5, 5)
+
+
+@pytest.mark.gui
+def test_a_lineage_tree_click_shows_the_track_point_plane(loaded, monkeypatch):
+    """A click in the lineage tree moves both viewers to the clicked cell's plane."""
+    from qtpy.QtCore import QPointF, Qt
+
+    from SECQUOIA.gui.lineage_tree.lineage_tree import lineage_tree
+
+    window, app, _ = loaded
+    select(window, 2, 0)
+    _plane_zero(window, app)
+    lineage_tree(window)
+    view = window.graph3_view
+    monkeypatch.setattr(
+        view.plot.vb, "mapSceneToView", lambda point: QPointF(0, 0)
+    )
+    monkeypatch.setattr(view, "_nearest_track", lambda *a: 1)
+    monkeypatch.setattr(view, "_frame_at", lambda *a: 1)
+    event = types.SimpleNamespace(
+        button=lambda: Qt.LeftButton,
+        double=lambda: False,
+        scenePos=lambda: QPointF(0, 0),
+        modifiers=lambda: Qt.NoModifier,
+        accept=lambda: None,
+    )
+    view._on_plot_click(event)
+    app.processEvents()
+    assert _planes(window) == (5, 5)
+
+
+@pytest.mark.gui
+def test_a_curation_tree_click_shows_the_track_point_plane(loaded):
+    """A click on a track in the curation tree moves both viewers to its plane."""
+    from qtpy.QtWidgets import QTreeWidgetItem
+
+    from SECQUOIA.gui.track_selection import handle_item_click
+
+    window, app, _ = loaded
+    select(window, 2, 0)
+    _plane_zero(window, app)
+    parent = QTreeWidgetItem(["001"])
+    child = QTreeWidgetItem(["1"])
+    parent.addChild(child)
+    handle_item_click(window, child)
+    app.processEvents()
+    assert _planes(window) == (3, 3)
+
+
+@pytest.mark.gui
+def test_changing_time_with_the_keyboard_keeps_the_plane(loaded):
+    """Moving in time without a click keeps a plane chosen by hand (decision D1)."""
+    from SECQUOIA.utils.helpers import change_time_point
+
+    window, app, _ = loaded
+    select(window, 1, 0)
+    _plane_zero(window, app)
+    change_time_point(window, 1)
+    app.processEvents()
+    assert _planes(window) == (0, 0)
+
+
+@pytest.mark.gui
+def test_the_lineage_heatmap_offers_no_flat_only_feature(loaded, monkeypatch):
+    """The lineage tree's heatmap catalog is built without the flat-only columns in 3D."""
+    from SECQUOIA.gui.lineage_tree import lineage_view
+
+    window, app, _ = loaded
+    captured = []
+    real = lineage_view.FeatureCatalog.from_columns
+
+    def spy(columns, *args, **kwargs):
+        captured.extend(columns)
+        return real(columns, *args, **kwargs)
+
+    monkeypatch.setattr(lineage_view.FeatureCatalog, "from_columns", spy)
+    view = lineage_view.LineageTreeView(
+        window.track_df,
+        window.ident,
+        render_mode="heatmap",
+        main_window=window,
+    )
+    view._build_heatmap_mode()
+    app.processEvents()
+    assert captured
+    assert "VolumeMorphologyM1" in captured
+    pattern = re.compile(r"(PerimeterMorphology|Eccentricity|Orientation)M\d+")
+    assert not [c for c in captured if pattern.fullmatch(str(c))]

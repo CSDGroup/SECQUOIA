@@ -1,5 +1,11 @@
 """``LineageTreeView``: one lineage plot widget, plus everything that
-redraws it and handles clicks on it."""
+redraws it and handles clicks on it.
+
+3D update (follow-up): a click on the tree also shows the plane of the clicked
+cell's track point in the viewers (`show_selected_track_plane`). The heatmap's
+feature catalog leaves out the flat-only shape columns in 3D
+(`feature_columns`).
+"""
 
 from __future__ import annotations
 
@@ -12,6 +18,7 @@ import pyqtgraph as pg
 from qtpy import QtWidgets
 from qtpy.QtCore import Qt
 
+from SECQUOIA.core import zstack
 from SECQUOIA.gui.common.ui_utils import clear_layout
 from SECQUOIA.gui.lineage_tree.lineage_controls import HeatmapControls
 from SECQUOIA.gui.lineage_tree.lineage_data import (
@@ -46,6 +53,7 @@ from SECQUOIA.gui.lineage_tree.lineage_selection import (
     _toggle_track,
 )
 from SECQUOIA.gui.lineage_tree.lineage_zoom import _register_redraw
+from SECQUOIA.utils.plotting.feature_discovery import feature_columns
 
 
 class LineageTreeView:
@@ -121,7 +129,9 @@ class LineageTreeView:
         """Draw the heatmap tree and wire up its Feature / M / CH bar."""
         sub = self.df[self.df["Identification"] == self.ident]
         catalog = FeatureCatalog.from_columns(
-            list(sub.columns),
+            feature_columns(
+                list(sub.columns), three_d=zstack.is_3d(self.main_window)
+            ),
             getattr(self.main_window, "_derived_features", None),
         )
 
@@ -481,6 +491,10 @@ class LineageTreeView:
             self._frame_at(float(point.x()))
         )
         _sync_viewers_to_time(mw)
+        # Imported here: utils.helpers imports the lineage tree modules.
+        from SECQUOIA.utils.helpers import show_selected_track_plane
+
+        show_selected_track_plane(mw)
         event.accept()
         return None
 

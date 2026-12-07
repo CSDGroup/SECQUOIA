@@ -1,4 +1,11 @@
-"""Loading, filtering, and caching of the tracking/measurement DataFrame."""
+"""Loading, filtering, and caching of the tracking/measurement DataFrame.
+
+3D update (follow-up): in a 3D dataset, a cached position table that holds no
+``label_id_m<n>`` column was saved without measurements (for example while the
+Z step was missing). ``_load_cached_position_measurements`` now treats such a
+table as missing, so the position is measured again instead of reusing empty
+results forever. 2D loading is unchanged.
+"""
 
 from __future__ import annotations
 
@@ -18,6 +25,7 @@ from skimage.io import imread
 from skimage.measure import regionprops_table
 
 from SECQUOIA.config import BTRACK_REQUIREMENT, FEATURES, NAPARIPARAMETERS
+from SECQUOIA.core import zstack
 from SECQUOIA.core.normalization import apply_normalization
 from SECQUOIA.core.quantification import (
     FeatureNaming,
@@ -29,6 +37,7 @@ from SECQUOIA.core.quantification.naming import (
     ALT_LABEL_PREFIX,
     alt_distance_column,
     alt_label_column,
+    label_column,
 )
 from SECQUOIA.core.segmentation.mask_selection import (
     first_track_number,
@@ -906,6 +915,14 @@ def _prune_stale_measurement_columns(
     )
 
 
+def _is_unmeasured_3d_cache(main_window, df_pos: pd.DataFrame) -> bool:
+    """True when the data is 3D and ``df_pos`` has no ``label_id_m<n>`` column."""
+    if not zstack.is_3d(main_window):
+        return False
+    masks = range(1, int(main_window.n_masks) + 1)
+    return not any(label_column(mask) in df_pos.columns for mask in masks)
+
+
 def _load_cached_position_measurements(
     main_window,
     position: int,
@@ -933,6 +950,14 @@ def _load_cached_position_measurements(
             else read_with_reload(pd.read_csv, path)
         )
         df_pos = df_pos.drop(columns=[ORIGINAL_T_COLUMN], errors="ignore")
+
+        if _is_unmeasured_3d_cache(main_window, df_pos):
+            LOG.info(
+                "[%s] Cached CSV has no 3D measurements; measuring again: %s",
+                log_prefix,
+                path,
+            )
+            return None
 
         required_cols: list[str] = []
         try:

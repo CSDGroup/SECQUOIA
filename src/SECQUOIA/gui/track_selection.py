@@ -1,5 +1,9 @@
 """Curation tree item clicks: selecting an identification/track loads its
 row into the viewers, lineage tree, and plots.
+
+3D update (follow-up): the click also shows the plane of the selected cell's
+track point in the viewers (`show_selected_track_plane`, end of
+`_finish_selection`).
 """
 
 from __future__ import annotations
@@ -18,7 +22,10 @@ from SECQUOIA.core.segmentation.mask_selection import (
     set_active_layers_from_header_buttons,
 )
 from SECQUOIA.gui.lineage_tree.lineage_tree import lineage_tree
-from SECQUOIA.utils.helpers import synchronize_viewers_tracking
+from SECQUOIA.utils.helpers import (
+    show_selected_track_plane,
+    synchronize_viewers_tracking,
+)
 from SECQUOIA.utils.plotting import update_plot
 
 LOG = logging.getLogger(__name__)
@@ -193,6 +200,7 @@ def _finish_selection(
     set_active_layers_from_header_buttons(main_window)
     main_window._refresh_all_row_igt()
     main_window._refresh_all_row_summaries()
+    show_selected_track_plane(main_window)
 
 
 def _select_identification(main_window, item) -> None:

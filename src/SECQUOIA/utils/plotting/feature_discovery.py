@@ -3,6 +3,10 @@
 Works out which dataframe columns are plottable features and which column to
 use for the x-axis, given the current time mode. Pure numpy/regex logic, no
 Qt dependency.
+
+3D update (follow-up): ``feature_columns`` leaves the flat-only shape columns
+(perimeter, eccentricity, orientation) out of the columns offered as features
+in 3D, where they are always empty.
 """
 
 from __future__ import annotations
@@ -112,6 +116,21 @@ _FEATURE_CH_M_RE = re.compile(
 _FEATURE_M_RE = re.compile(
     r"^(?P<feat>[A-Za-z0-9_]+)M(?P<m>\d+)$", re.IGNORECASE
 )
+
+
+def feature_columns(columns: list[str], *, three_d: bool) -> list[str]:
+    """The columns to offer as features: in 3D without the flat-only ones.
+
+    The order is kept; in 2D every column is returned unchanged.
+    """
+    if not three_d:
+        return list(columns)
+    # Local import: ``core.quantification`` imports the GUI, so a top-level
+    # import here is circular.
+    from SECQUOIA.core.quantification.measure import two_d_only_columns
+
+    flat_only = set(two_d_only_columns(columns))
+    return [c for c in columns if c not in flat_only]
 
 
 def _discover_features(

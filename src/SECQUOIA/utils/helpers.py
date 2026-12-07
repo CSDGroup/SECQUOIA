@@ -1,4 +1,10 @@
-"""Navigation and marker helpers shared by the main window."""
+"""Navigation and marker helpers shared by the main window.
+
+3D update (follow-up): ``selected_track_row``, ``track_point_plane`` and
+``show_selected_track_plane`` show the plane of the selected cell's track
+point in the viewers after a click on a dynamics plot, the lineage tree or the
+curation tree. In 2D nothing changes.
+"""
 
 from __future__ import annotations
 
@@ -13,6 +19,7 @@ from qtpy.QtWidgets import (
     QWidget,
 )
 
+from SECQUOIA.core import zstack
 from SECQUOIA.core.segmentation.mask_selection import (
     ensure_current_df_subset,
     first_track_number,
@@ -691,3 +698,61 @@ def clear_highlight_paints(main_window) -> None:
                 RuntimeError, AttributeError, TypeError, ValueError
             ):
                 fn()
+
+
+def selected_track_row(main_window, t: int):
+    """The selected Tree-ID's track row at time point t, or None.
+
+    After a division, the row of the selected track is used, else the
+    first row of the tree at t.
+    """
+    df = getattr(main_window, "track_df", None)
+    ident = getattr(main_window, "ident", None)
+    if df is None or ident is None:
+        return None
+    rows = df[
+        (df["Identification"].astype(str) == str(ident)) & (df["t"] == t)
+    ]
+    if rows.empty:
+        return None
+    track = getattr(main_window, "current_TrackNumber_plot", None)
+    selected = rows[rows["TrackNumber"] == track]
+    return (rows if selected.empty else selected).iloc[0]
+
+
+def track_point_plane(row, z_values) -> int | None:
+    """Plane index (from 0) of a track point, or None when it is unknown.
+
+    The rounded ``ZMorphology`` when it is finite, else ``ZIndex`` (a plane
+    number from 1) converted with ``zstack.plane_index``.
+    """
+    z_morphology = pd.to_numeric(row.get("ZMorphology"), errors="coerce")
+    if np.isfinite(z_morphology):
+        return int(round(float(z_morphology)))
+    z_index = pd.to_numeric(row.get("ZIndex"), errors="coerce")
+    if np.isfinite(z_index):
+        return zstack.plane_index(int(z_index), z_values)
+    return None
+
+
+def show_selected_track_plane(main_window) -> None:
+    """Show the selected cell's track point plane in the viewers (3D only).
+
+    Sets the plane of ``viewer_1``, clipped to the stack; ``viewer_2``
+    follows through the plane sync. Does nothing in 2D, when the viewer is
+    not 4D, or when the plane is unknown.
+    """
+    z_values = getattr(main_window, "z_values", None)
+    if z_values is None or len(z_values) <= 1:
+        return
+    viewer = main_window.viewer_1
+    if viewer.dims.ndim != 4:
+        return
+    row = selected_track_row(main_window, main_window.current_time_index)
+    if row is None:
+        return
+    plane = track_point_plane(row, z_values)
+    if plane is None:
+        return
+    last = int(viewer.dims.nsteps[1]) - 1
+    viewer.dims.set_current_step(1, max(0, min(plane, last)))

@@ -1,4 +1,8 @@
-"""Clears main_window state before (re)loading an experiment or dataset."""
+"""Clears main_window state before (re)loading an experiment or dataset.
+
+3D update (follow-up): a new experiment forgets the Z step typed at load and
+the "pixel size missing" warning flag.
+"""
 
 from __future__ import annotations
 
@@ -61,3 +65,8 @@ def _reset_loaded_experiment(main_window):
     main_window.selected_ch_by_channel = {}
     main_window._features_defaulted = False
     main_window._loading_in_progress = False
+
+    # units typed at load (3D update, follow-up)
+    main_window.z_step_um = None
+    main_window._3d_units_warned = False
+    main_window._3d_units_folder = None

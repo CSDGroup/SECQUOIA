@@ -75,9 +75,18 @@ An experiment is 3D when its images have more than one plane (z position).
 
 **Track points.** In `.clt` files, the `ZIndex` of a track point is its plane number (1 = `z001`). A missing `ZIndex` means plane 1.
 
-**Z step.** The Z step is the distance in µm between two planes. Set it before starting SECQUOIA with the environment variable `SECQUOIA_Z_STEP_UM`, for example `export SECQUOIA_Z_STEP_UM=2` (Linux/macOS) or `set SECQUOIA_Z_STEP_UM=2` (Windows). Without it, 3D data is not measured and the log names the variable. The pixel size comes from `MicrometerPerPixel` in `TATexp.xml`; if that file has none, set `SECQUOIA_PIXEL_SIZE_UM`.
+**Z step.** The Z step is the distance in µm between two planes. If it is not set, SECQUOIA asks for it in a small window when a 3D experiment is loaded, and keeps it until another experiment is loaded. A typed value is written in the terminal. To avoid the question, set the environment variable `SECQUOIA_Z_STEP_UM` before starting SECQUOIA, in the same window:
 
-**Plane keys.** Ctrl+Shift+Up (Cmd+Shift on macOS) or PageUp shows the next plane. Ctrl+Shift+Down (Cmd+Shift on macOS) or PageDown shows the previous plane.
+| System | Command |
+| --- | --- |
+| Windows PowerShell | `$env:SECQUOIA_Z_STEP_UM = "2"` |
+| Windows Command Prompt (`cmd`) | `set SECQUOIA_Z_STEP_UM=2` |
+| Linux, macOS | `export SECQUOIA_Z_STEP_UM=2` |
+| Any system, kept in the conda environment | `conda env config vars set SECQUOIA_Z_STEP_UM=2`, then `conda deactivate` and `conda activate SECQUOIA` |
+
+The window closes only when a Z step above 0 is entered. The pixel size comes from `MicrometerPerPixel` in `TATexp.xml`; if that file has none, set `SECQUOIA_PIXEL_SIZE_UM` the same way.
+
+**Plane keys.** Ctrl+Shift+Up (Cmd+Shift on macOS) or PageUp shows the next plane. Ctrl+Shift+Down (Cmd+Shift on macOS) or PageDown shows the previous plane. Clicking a cell in a dynamics plot, the lineage tree or the list of trees shows the plane of its track point.
 
 **Columns in the exported `.csv` files.** `<n>` is the mask number. The table shows the columns that are new or different in 3D.
 
@@ -89,7 +98,7 @@ An experiment is 3D when its images have more than one plane (z position).
 | `SphericityMorphologyM<n>` | 1 for a ball, lower for flat or long objects | none |
 | `ZExtentMorphologyM<n>` | Number of planes the object spans | planes |
 | `TouchesZEdgeM<n>` | 1 when the object touches the first or last plane (it may be cut) | 0 or 1 |
-| `PerimeterMorphologyM<n>`, `EccentricityM<n>`, `OrientationM<n>` | Empty in 3D: these exist only for flat objects | none |
+| `PerimeterMorphologyM<n>`, `EccentricityM<n>`, `OrientationM<n>` | Empty in 3D: these exist only for flat objects. They are not offered in the feature lists of 3D data. | none |
 
 The cytometric analysis and the BaSiC background correction have not been updated for 3D data yet.
 

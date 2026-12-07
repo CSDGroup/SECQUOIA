@@ -1,4 +1,8 @@
-"""Plotting utilities for the SECQUOIA graphical interface."""
+"""Plotting utilities for the SECQUOIA graphical interface.
+
+3D update (follow-up): ``update_plot`` builds the feature list from the
+columns without the flat-only shape columns in 3D (``feature_columns``).
+"""
 
 from __future__ import annotations
 
@@ -6,6 +10,7 @@ import contextlib
 
 import pandas as pd
 
+from SECQUOIA.core import zstack
 from SECQUOIA.utils.plotting.axis_ticks import (
     apply_time_axis,
     fit_row_y_axis,
@@ -22,6 +27,7 @@ from SECQUOIA.utils.plotting.feature_discovery import (
     _finite_max,
     _finite_min,
     _format_feature_column,
+    feature_columns,
     x_column_for,
 )
 from SECQUOIA.utils.plotting.row_render import (
@@ -156,7 +162,9 @@ def update_plot(main_window) -> None:
         return
 
     feature_defs = _discover_features(
-        list(df_all.columns),
+        feature_columns(
+            list(df_all.columns), three_d=zstack.is_3d(main_window)
+        ),
         getattr(main_window, "_derived_features", {}),
     )
     if not feature_defs:

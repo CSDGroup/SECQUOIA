@@ -11,6 +11,9 @@ Tree-ID, track, time point, masks and the row's label ids, so camera moves
 do not recompute them; a mask edit or a source refresh clears the cache.
 Every request, prefetched ones included, carries the plane; 2D requests keep
 `z_index=None`.
+
+3D update (follow-up): the selected Tree-ID's track row comes from the shared
+`utils.helpers.selected_track_row` (moved from this class, same behaviour).
 """
 
 from __future__ import annotations
@@ -38,6 +41,7 @@ from SECQUOIA.gui.cell_inspector.overlay import (
 from SECQUOIA.gui.cell_inspector.pane import InspectorPane
 from SECQUOIA.gui.cell_inspector.panel import CellInspectorPanel
 from SECQUOIA.gui.cell_inspector.render_worker import CropDispatcher
+from SECQUOIA.utils.helpers import selected_track_row
 
 LOG = logging.getLogger(__name__)
 
@@ -298,25 +302,6 @@ class CellInspectorController(QObject):
                 )
         return ahead
 
-    def _selected_track_row(self, t: int):
-        """The selected Tree-ID's track row at time point t, or None.
-
-        After a division, the row of the selected track is used, else the
-        first row of the tree at t.
-        """
-        df = getattr(self._main_window, "track_df", None)
-        ident = getattr(self._main_window, "ident", None)
-        if df is None or ident is None:
-            return None
-        rows = df[
-            (df["Identification"].astype(str) == str(ident)) & (df["t"] == t)
-        ]
-        if rows.empty:
-            return None
-        track = getattr(self._main_window, "current_TrackNumber_plot", None)
-        selected = rows[rows["TrackNumber"] == track]
-        return (rows if selected.empty else selected).iloc[0]
-
     def _object_z_range(self, t: int, masks: tuple[int, ...], row) -> ZRange:
         """Planes of the row's object in the masks drawn.
 
@@ -351,7 +336,7 @@ class CellInspectorController(QObject):
             return None
         t = self._current_time()
         n_planes = len(self._main_window.z_values)
-        row = self._selected_track_row(t)
+        row = selected_track_row(self._main_window, t)
         z_range = self._object_z_range(t, pane.current_masks(), row)
 
         key = (*_row_key(row, ("Identification", "TrackNumber")), t)

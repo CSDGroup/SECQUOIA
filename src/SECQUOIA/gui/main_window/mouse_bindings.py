@@ -3,6 +3,9 @@
 
 3D update (Module 8): the lasso on a 4D (T, Z, Y, X) mask works in the (t, z)
 plane it is drawn in and changes that plane only.
+
+3D update (follow-up): a click on a dynamics plot also shows the plane of the
+clicked cell's track point in the viewers (`show_selected_track_plane`).
 """
 
 import contextlib
@@ -30,7 +33,10 @@ from SECQUOIA.core.segmentation.mask_selection import (
     refresh_all_mask_selections_at_current,
 )
 from SECQUOIA.gui.cell_inspector.integration import notify_cell_inspector
-from SECQUOIA.utils.helpers import change_time_point
+from SECQUOIA.utils.helpers import (
+    change_time_point,
+    show_selected_track_plane,
+)
 from SECQUOIA.utils.plotting import (
     TIME_MODE_T,
     _discover_features,
@@ -621,3 +627,4 @@ def on_plot_single_click(main_window, plot_widget, row, event) -> None:
     refresh_all_mask_selections_at_current(main_window)
     main_window._refresh_all_row_igt()
     main_window._refresh_all_row_summaries()
+    show_selected_track_plane(main_window)

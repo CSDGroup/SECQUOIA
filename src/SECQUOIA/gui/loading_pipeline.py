@@ -5,6 +5,11 @@
 ``load_masks()`` in 3D, so masks and images always have the same shape (a
 plane without mask file is an empty plane in its place). In 2D,
 ``load_masks()`` is called as before.
+
+3D update (follow-up): before measuring, at its three places
+(``_finish_loading_steps``, ``_process_one_position`` and
+``_measure_current_position``), loading calls ``ensure_3d_units()``, which asks
+for a missing Z step in a window instead of only logging it.
 """
 
 from __future__ import annotations
@@ -46,6 +51,7 @@ from SECQUOIA.core.tracking.track_data import (
     apply_derived_features,
 )
 from SECQUOIA.gui.curation_tree import update_list
+from SECQUOIA.gui.dialogs.z_step_dialog import ensure_3d_units
 from SECQUOIA.utils.io_reload import LoadCancelled, read_text_with_reload
 from SECQUOIA.utils.positions import (
     detected_position_numbers,
@@ -351,6 +357,7 @@ def _load_data(main_window) -> None:
 
     def _finish_loading_steps():
         _rebase_to_t_range(main_window)
+        ensure_3d_units(main_window)
 
         skip_measure = False
         try:
@@ -979,6 +986,7 @@ def _process_one_position(
 
         _start_next_prefetch()
 
+        ensure_3d_units(main_window)
         with run.stage("quantify"):
             quantify(
                 main_window,
@@ -1230,6 +1238,7 @@ def _measure_current_position(
     saved_measurements=None,
 ) -> None:
     """Populate measurements for the current position: from cache if available, else by measuring."""
+    ensure_3d_units(main_window)
     skip_measure = False
     try:
         cached_df = _load_cached_position_measurements(
