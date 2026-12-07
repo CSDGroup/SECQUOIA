@@ -1,4 +1,10 @@
-"""Lineage gap filling for the track DataFrame."""
+"""Lineage gap filling for the track DataFrame.
+
+3D update (Module 11): in a 3D dataset the rows that gap filling makes up keep
+the 2D-only shape columns (perimeter, eccentricity, orientation) empty (NaN)
+instead of 0, as ``quantify`` leaves them for measured rows. The columns come
+from ``GapFillContext.empty_columns``, which is empty in 2D, so 2D is unchanged.
+"""
 
 from __future__ import annotations
 
@@ -13,6 +19,8 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from SECQUOIA.core import zstack
+from SECQUOIA.core.quantification.measure import two_d_only_columns
 from SECQUOIA.core.tracking.context import _get_time_interval
 from SECQUOIA.utils.timing import current_t_range as _current_t_range
 
@@ -105,6 +113,7 @@ class GapFillContext:
     presence: dict[str, Any] = field(default_factory=dict)
     mask_absent_frames: bool = True
     coordinates: CoordinatePolicy = CoordinatePolicy.SENTINEL
+    empty_columns: tuple[str, ...] = ()
 
     @classmethod
     def from_main_window(cls, main_window) -> GapFillContext:
@@ -126,12 +135,19 @@ class GapFillContext:
         if not isinstance(presence, dict):
             presence = {}
 
+        empty_columns = ()
+        if zstack.is_3d(main_window):
+            empty_columns = tuple(
+                two_d_only_columns(main_window.track_df.columns)
+            )
+
         return cls(
             position=int(main_window.current_position_number),
             frames=range(max(span, 0) + 1),
             time_interval_s=interval,
             channels=tuple(getattr(main_window, "ids_channels", ()) or ()),
             presence=presence,
+            empty_columns=empty_columns,
         )
 
     def calculated_time(self, t: int) -> float:
@@ -479,6 +495,9 @@ def fill_missing_frames(df: pd.DataFrame, ctx: GapFillContext) -> pd.DataFrame:
             keep="first",
         )
         add_df = mask_absent_measurements(add_df, ctx)
+        for column in ctx.empty_columns:
+            if column in add_df.columns:
+                add_df[column] = np.nan
         add_df = add_df.replace("", 0)
         pos_df = pd.concat([pos_df, add_df], ignore_index=True)
 

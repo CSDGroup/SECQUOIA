@@ -14,8 +14,14 @@ Four values exist only for volumes: the volume in cubic micrometres, the
 sphericity (1 for a perfect ball, lower for flat or elongated objects),
 the number of Z planes the object spans, and whether it touches the first
 or last plane. They are stored in ``FrameMeasurements.extra``.
+
+3D update (Module 11): ``TWO_D_ONLY_PROPERTIES`` and ``two_d_only_columns()``
+name the 2D-only columns once, so ``quantify`` and gap filling both keep them
+empty in 3D.
 """
 
+import re
+from collections.abc import Iterable
 from dataclasses import dataclass
 
 import numpy as np
@@ -88,6 +94,18 @@ SHAPE_PROP_TO_PREFIX = {
     "axis_major_length": "AxisMajorLength",
     "axis_minor_length": "AxisMinorLength",
 }
+
+# Shape properties that only exist for flat (2D) shapes.
+TWO_D_ONLY_PROPERTIES = ("perimeter", "eccentricity", "orientation")
+
+
+def two_d_only_columns(columns: Iterable[str]) -> list[str]:
+    """The names in ``columns`` that are 2D-only shape columns, in input order."""
+    prefixes = "|".join(
+        re.escape(SHAPE_PROP_TO_PREFIX[p]) for p in TWO_D_ONLY_PROPERTIES
+    )
+    pattern = re.compile(rf"(?:{prefixes})M\d+")
+    return [c for c in columns if pattern.fullmatch(str(c))]
 
 
 def sum_intensity(region_mask, intensity_image) -> float:

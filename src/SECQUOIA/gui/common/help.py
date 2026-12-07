@@ -1,4 +1,9 @@
-"""Popup help windows providing a searchable, read only text/Markdown window."""
+"""Popup help windows providing a searchable, read only text/Markdown window.
+
+3D update (Module 8): the Position Navigation help lists the plane keys,
+Ctrl+Shift+Up / PageUp (next plane) and Ctrl+Shift+Down / PageDown (previous
+plane), used on 3D data.
+"""
 
 import textwrap
 from html import escape

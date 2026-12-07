@@ -19,6 +19,9 @@ which environment variable to set and measures nothing.
 
 3D update (Module 5): the check for those two values now lives in
 ``zstack.missing_3d_units()``, which the mask arithmetic dialog uses too.
+
+3D update (Module 11): the list of 2D-only properties now lives in
+``measure.TWO_D_ONLY_PROPERTIES``, which gap filling uses too.
 """
 
 import logging
@@ -50,6 +53,7 @@ from SECQUOIA.core.quantification.matching import (
 )
 from SECQUOIA.core.quantification.measure import (
     SHAPE_PROP_TO_PREFIX,
+    TWO_D_ONLY_PROPERTIES,
     measure_objects,
     measure_single_object,
     sum_intensity,
@@ -227,16 +231,13 @@ def _merge_objects_into_tracks(
     )
 
 
-_TWO_D_ONLY_PROPS = ("perimeter", "eccentricity", "orientation")
-
-
 def _clear_two_d_only_columns(
     merged_df: pd.DataFrame, objects_df: pd.DataFrame, mask_indices
 ) -> pd.DataFrame:
     """Set the 2D-only shape columns to NaN when the objects are 3D."""
     if "ZMorphology" not in objects_df.columns:
         return merged_df
-    for prefix in (SHAPE_PROP_TO_PREFIX[p] for p in _TWO_D_ONLY_PROPS):
+    for prefix in (SHAPE_PROP_TO_PREFIX[p] for p in TWO_D_ONLY_PROPERTIES):
         for mask_idx in mask_indices:
             column = f"{prefix}M{mask_idx}"
             if column in merged_df.columns:

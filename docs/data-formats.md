@@ -33,7 +33,7 @@ This name can be read as:
 The image naming is important because the software reads these parts to extract the necessary metadata.
 
 > **Note:**
-> Currently, only a single z layer (`z001`) is supported in SECQUOIA.
+> 2D data uses only `z001`. For several planes, see [3D data](#3d-data).
 
 ## TATexp.xml file (only required when using tTt tracking)
 
@@ -62,6 +62,36 @@ The `Analysis` folder contains the segmentation mask folders, whose names start 
 The segmentation folder follows the tTt structure as described above. It includes subfolders named like `251014MA40_p0001`. These subfolders contain the specific segmentation masks per time point as `.png` files. The naming convention is similar to the one described above. The segmentation masks only have an extra part, `_m00_mask`, in their name, for example `240323MA35_p0001_t00001_z001_w00_m00_mask.png`.
 
 The correct segmentation folder structure is directly produced when segmentations are performed with [fastER](https://bsse.ethz.ch/csd/software/faster.html) or [aiSEGcell](https://bsse.ethz.ch/csd/software/aisegcell.html). Other segmentation software can also be used to generate segmentation masks, but the masks then have to be rearranged into the tTt format.
+
+## 3D data
+
+An experiment is 3D when its images have more than one plane (z position).
+
+**File names.** There is one `.png` file per time point, plane and channel. The `z` token is numbered from 1, for example `..._t00001_z001_w00.png` to `..._t00001_z015_w00.png`. Masks follow the same rule, with one file per plane, for example `..._t00001_z001_w00_m00_mask.png`. All positions of an experiment have the same planes.
+
+**Masks follow the images.** Masks are loaded on the planes and time points of the images. A plane without a mask file is an empty plane. Mask files that have no matching image are ignored.
+
+**One label per object.** A label is the number that marks an object in a mask. An object keeps the same label number in all its planes. This lets SECQUOIA measure it as one volume.
+
+**Track points.** In `.clt` files, the `ZIndex` of a track point is its plane number (1 = `z001`). A missing `ZIndex` means plane 1.
+
+**Z step.** The Z step is the distance in µm between two planes. Set it before starting SECQUOIA with the environment variable `SECQUOIA_Z_STEP_UM`, for example `export SECQUOIA_Z_STEP_UM=2` (Linux/macOS) or `set SECQUOIA_Z_STEP_UM=2` (Windows). Without it, 3D data is not measured and the log names the variable. The pixel size comes from `MicrometerPerPixel` in `TATexp.xml`; if that file has none, set `SECQUOIA_PIXEL_SIZE_UM`.
+
+**Plane keys.** Ctrl+Shift+Up (Cmd+Shift on macOS) or PageUp shows the next plane. Ctrl+Shift+Down (Cmd+Shift on macOS) or PageDown shows the previous plane.
+
+**Columns in the exported `.csv` files.** `<n>` is the mask number. The table shows the columns that are new or different in 3D.
+
+| Column | Meaning | Unit |
+| --- | --- | --- |
+| `ZMorphology`, `ZMorphologyM<n>` | Z position of the track point / of the object's centre, as a plane index from 0; an object's centre can fall between two planes | plane index, from 0 |
+| `AreaMorphologyM<n>` | Size of the object; in 3D, its number of voxels (a voxel is a 3D pixel: one pixel in one plane) | voxels |
+| `VolumeMorphologyM<n>` | Volume | µm³ |
+| `SphericityMorphologyM<n>` | 1 for a ball, lower for flat or long objects | none |
+| `ZExtentMorphologyM<n>` | Number of planes the object spans | planes |
+| `TouchesZEdgeM<n>` | 1 when the object touches the first or last plane (it may be cut) | 0 or 1 |
+| `PerimeterMorphologyM<n>`, `EccentricityM<n>`, `OrientationM<n>` | Empty in 3D: these exist only for flat objects | none |
+
+The cytometric analysis and the BaSiC background correction have not been updated for 3D data yet.
 
 ## Background correction with BaSiC (optional)
 
