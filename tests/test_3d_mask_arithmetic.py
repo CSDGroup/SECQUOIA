@@ -6,9 +6,9 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from conftest import set_3d_units
 from skimage.morphology import disk
 
-from SECQUOIA.core import zstack
 from SECQUOIA.core.segmentation.mask_arithmetic import (
     _footprint_3d,
     apply_mask_morphology,
@@ -221,9 +221,7 @@ def test_saved_planes_load_back_as_the_same_stack(tmp_path):
     assert np.array_equal(loaded, stack)
 
 
-def _window_3d(
-    window, tmp_path, monkeypatch, with_units, size=20, rows=None, cols=None
-):
+def _window_3d(window, tmp_path, with_units, size=20, rows=None, cols=None):
     """Turn the conftest dialog window into a 3D one (1 time point, 3 planes).
 
     The labels hold one object in rows/cols (default 5:12) on every plane; the
@@ -251,19 +249,17 @@ def _window_3d(
         dims=SimpleNamespace(ndim=4, current_step=(0, 2, 0, 0))
     )
     if with_units:
-        monkeypatch.setenv(zstack.Z_STEP_ENV, "2.0")
-        monkeypatch.setenv(zstack.PIXEL_SIZE_ENV, "1.0")
+        set_3d_units(window, z_step=2.0, pixel=1.0)
     else:
-        monkeypatch.delenv(zstack.Z_STEP_ENV, raising=False)
-        monkeypatch.delenv(zstack.PIXEL_SIZE_ENV, raising=False)
+        set_3d_units(window, z_step=None, pixel=None)
     return window
 
 
 def test_3d_run_without_z_step_writes_nothing(
-    qtbot, dialog_main_window, tmp_path, monkeypatch, caplog
+    qtbot, dialog_main_window, tmp_path, caplog
 ):
-    """With 3D masks and no Z step, Run writes no file and names SECQUOIA_Z_STEP_UM (D3)."""
-    window = _window_3d(dialog_main_window, tmp_path, monkeypatch, False)
+    """With 3D masks and no Z step, Run writes no file and names MicrometerPerZStep (D3)."""
+    window = _window_3d(dialog_main_window, tmp_path, False)
     paths_before = list(window.segmentation_paths)
     dialog = MaskArithmeticDialog(window)
     qtbot.addWidget(dialog)
@@ -272,7 +268,7 @@ def test_3d_run_without_z_step_writes_nothing(
     assert not list(tmp_path.rglob("*.png"))
     assert not list(tmp_path.rglob("Segmentation_*"))
     assert window.segmentation_paths == paths_before
-    assert "SECQUOIA_Z_STEP_UM" in caplog.text
+    assert "MicrometerPerZStep" in caplog.text
 
 
 def _drawn_masks(monkeypatch):
@@ -293,7 +289,7 @@ def test_preview_shows_the_viewer_plane(
     qtbot, dialog_main_window, tmp_path, monkeypatch
 ):
     """The 3D preview draws the plane shown in viewer 1: the object is on plane 2 only."""
-    window = _window_3d(dialog_main_window, tmp_path, monkeypatch, True)
+    window = _window_3d(dialog_main_window, tmp_path, True)
     window.labels = [np.zeros_like(v) for v in window.labels]
     for volume in window.labels:
         volume[0, 2, 5:12, 5:12] = 1
@@ -314,22 +310,22 @@ def test_preview_shows_the_viewer_plane(
     assert not seen[-1].any()
 
 
-def test_preview_without_units_names_the_variables(
-    qtbot, dialog_main_window, tmp_path, monkeypatch
+def test_preview_without_units_names_what_is_missing(
+    qtbot, dialog_main_window, tmp_path
 ):
-    """Without a Z step the 3D preview names the missing variable instead of drawing."""
-    window = _window_3d(dialog_main_window, tmp_path, monkeypatch, False)
+    """Without a Z step the 3D preview names what is missing instead of drawing."""
+    window = _window_3d(dialog_main_window, tmp_path, False)
     dialog = MaskArithmeticDialog(window)
     qtbot.addWidget(dialog)
     dialog.update_preview()
-    assert "SECQUOIA_Z_STEP_UM" in dialog.preview_label.text()
+    assert "MicrometerPerZStep" in dialog.preview_label.text()
 
 
 def test_preview_without_units_logs_no_z_scale_warning(
-    qtbot, dialog_main_window, tmp_path, monkeypatch, caplog
+    qtbot, dialog_main_window, tmp_path, caplog
 ):
     """Opening the dialog and drawing the preview without units logs no "Z step or pixel size unknown" warning."""
-    window = _window_3d(dialog_main_window, tmp_path, monkeypatch, False)
+    window = _window_3d(dialog_main_window, tmp_path, False)
     with caplog.at_level(logging.WARNING):
         dialog = MaskArithmeticDialog(window)
         qtbot.addWidget(dialog)
@@ -344,7 +340,6 @@ def test_preview_margin_matches_the_full_computation(
     window = _window_3d(
         dialog_main_window,
         tmp_path,
-        monkeypatch,
         True,
         size=300,
         rows=slice(140, 161),

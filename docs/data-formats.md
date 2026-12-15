@@ -67,6 +67,8 @@ The correct segmentation folder structure is directly produced when segmentation
 
 An experiment is 3D when its images have more than one plane (z position).
 
+3D data needs the tTt tracking format: the Z step and the pixel size are read from the experiment's `TATexp.xml`.
+
 **File names.** There is one `.png` file per time point, plane and channel. The `z` token is numbered from 1, for example `..._t00001_z001_w00.png` to `..._t00001_z015_w00.png`. Masks follow the same rule, with one file per plane, for example `..._t00001_z001_w00_m00_mask.png`. All positions of an experiment have the same planes.
 
 **Masks follow the images.** Masks are loaded on the planes and time points of the images. A plane without a mask file is an empty plane. Mask files that have no matching image are ignored.
@@ -75,16 +77,11 @@ An experiment is 3D when its images have more than one plane (z position).
 
 **Track points.** In `.clt` files, the `ZIndex` of a track point is its plane number (1 = `z001`). A missing `ZIndex` means plane 1.
 
-**Z step.** The Z step is the distance in µm between two planes. If it is not set, SECQUOIA asks for it in a small window when a 3D experiment is loaded, and keeps it until another experiment is loaded. A typed value is written in the terminal. To avoid the question, set the environment variable `SECQUOIA_Z_STEP_UM` before starting SECQUOIA, in the same window:
+**Z step.** The Z step is the distance in µm between two planes. SECQUOIA reads it from the experiment's `TATexp.xml`, in the element `<MicrometerPerZStep value="2.000000"/>`, written right after `MicrometerPerPixel`. If the file has none, SECQUOIA asks for the Z step in a small window when the experiment is loaded and writes the value into `TATexp.xml`, so it is asked only once. Only that one line of the file is added or changed. If the file cannot be written (for example a read-only folder), the value is used until another experiment or project is opened (or SECQUOIA is closed), and asked again then.
 
-| System | Command |
-| --- | --- |
-| Windows PowerShell | `$env:SECQUOIA_Z_STEP_UM = "2"` |
-| Windows Command Prompt (`cmd`) | `set SECQUOIA_Z_STEP_UM=2` |
-| Linux, macOS | `export SECQUOIA_Z_STEP_UM=2` |
-| Any system, kept in the conda environment | `conda env config vars set SECQUOIA_Z_STEP_UM=2`, then `conda deactivate` and `conda activate SECQUOIA` |
+The window closes only when a Z step above 0 is entered. The pixel size comes from `MicrometerPerPixel` in `TATexp.xml`.
 
-The window closes only when a Z step above 0 is entered. The pixel size comes from `MicrometerPerPixel` in `TATexp.xml`; if that file has none, set `SECQUOIA_PIXEL_SIZE_UM` the same way.
+**Changing the Z step.** File → *Change Z step* (3D data only) shows the current value. A new value is saved in `TATexp.xml` and every position in the selected range is measured again. Mask corrections not yet saved are saved first. This resets the *inspected* marks of the measured positions. Masks already made by mask arithmetic with the old value are not made again.
 
 **Plane keys.** Ctrl+Shift+Up (Cmd+Shift on macOS) or PageUp shows the next plane. Ctrl+Shift+Down (Cmd+Shift on macOS) or PageDown shows the previous plane. Clicking a cell in a dynamics plot, the lineage tree or the list of trees shows the plane of its track point.
 

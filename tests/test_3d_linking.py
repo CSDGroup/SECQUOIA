@@ -9,7 +9,7 @@ import warnings
 import numpy as np
 import pandas as pd
 import pytest
-from conftest import make_fake_main_window
+from conftest import make_fake_main_window, set_3d_units
 
 from SECQUOIA.core.quantification import quantify
 from SECQUOIA.core.quantification.matching import (
@@ -22,7 +22,6 @@ from SECQUOIA.core.quantification.matching import (
     second_nearest_within,
 )
 from SECQUOIA.core.quantification.naming import FeatureNaming
-from SECQUOIA.core.zstack import PIXEL_SIZE_ENV, Z_STEP_ENV
 
 
 def test_3d_distance_example_is_13_3_px():
@@ -195,18 +194,12 @@ def _quantify_3d(
     track_points,
     *,
     threshold=5,
-    z_step="2",
-    pixel="0.325",
-    monkeypatch,
+    z_step=2.0,
+    pixel=0.325,
     drop_zindex=False,
     main_window=None,
 ):
     """Run quantify() on 3D label stacks and tracks given as (x, y, plane) points."""
-    for name, value in ((Z_STEP_ENV, z_step), (PIXEL_SIZE_ENV, pixel)):
-        if value is None:
-            monkeypatch.delenv(name, raising=False)
-        else:
-            monkeypatch.setenv(name, value)
     if main_window is None:
         main_window = _window_3d(
             tmp_path,
@@ -214,6 +207,7 @@ def _quantify_3d(
             threshold=threshold,
             drop_zindex=drop_zindex,
         )
+    set_3d_units(main_window, z_step, pixel)
     main_window.labels = list(labels)
     main_window.masks = list(labels)
     quantify(main_window, progress_cb=lambda *a: None)
@@ -222,20 +216,18 @@ def _quantify_3d(
     )
 
 
-def test_quantify_links_stacked_cells_by_plane(tmp_path, monkeypatch):
+def test_quantify_links_stacked_cells_by_plane(tmp_path):
     """Two cells stacked in Z at the same X/Y link to the cell of each point's plane."""
     mask = np.zeros((1, 6, 20, 20), np.uint16)
     mask[0, 0:2, 8:12, 8:12] = 1  # low cell, planes 1-2
     mask[0, 4:6, 8:12, 9:13] = 2  # high cell, planes 5-6
-    df = _quantify_3d(
-        tmp_path, [mask], [(11, 10, 1), (10, 10, 6)], monkeypatch=monkeypatch
-    )
+    df = _quantify_3d(tmp_path, [mask], [(11, 10, 1), (10, 10, 6)])
     assert df["label_id_m1"].tolist() == [1, 2]
     assert df["ZMorphology"].tolist() == [0.0, 5.0]
     assert df["ZMorphologyM1"].tolist() == [0.5, 4.5]
 
 
-def test_point_outside_nucleus_links_by_3d_distance(tmp_path, monkeypatch):
+def test_point_outside_nucleus_links_by_3d_distance(tmp_path):
     """A point inside a cell but outside its nucleus links to that nucleus by 3D distance."""
     nuclei = np.zeros((1, 6, 20, 20), np.uint16)
     cells = np.zeros((1, 6, 20, 20), np.uint16)
@@ -249,30 +241,25 @@ def test_point_outside_nucleus_links_by_3d_distance(tmp_path, monkeypatch):
         [nuclei, cells],
         [(12, 12, 2)],
         threshold=10,
-        monkeypatch=monkeypatch,
     )
     assert df["label_id_m2"].tolist() == [1]  # direct hit on the cell
     assert df["label_id_m1"].tolist() == [1]  # nucleus by 3D distance
 
 
-def test_quantify_point_beyond_max_distance_links_to_nothing(
-    tmp_path, monkeypatch
-):
+def test_quantify_point_beyond_max_distance_links_to_nothing(tmp_path):
     """A point outside every object and farther than the threshold gets no link."""
     mask = np.zeros((1, 6, 20, 20), np.uint16)
     mask[0, 4:6, 8:12, 8:12] = 1
-    df = _quantify_3d(
-        tmp_path, [mask], [(10, 10, 1)], threshold=5, monkeypatch=monkeypatch
-    )
+    df = _quantify_3d(tmp_path, [mask], [(10, 10, 1)], threshold=5)
     assert df["label_id_m1"].tolist() == [0]
     assert df["VolumeMorphologyM1"].isna().all()
 
 
-def test_3d_columns_are_copied_to_tracks(tmp_path, monkeypatch):
+def test_3d_columns_are_copied_to_tracks(tmp_path):
     """The matched object's Z centroid and four 3D-only values reach its track row."""
     mask = np.zeros((1, 6, 20, 20), np.uint16)
     mask[0, 1:4, 8:12, 8:12] = 1
-    df = _quantify_3d(tmp_path, [mask], [(10, 10, 3)], monkeypatch=monkeypatch)
+    df = _quantify_3d(tmp_path, [mask], [(10, 10, 3)])
     row = df.iloc[0]
     assert row["ZMorphologyM1"] == 2.0
     assert row["ZExtentMorphologyM1"] == 3
@@ -281,7 +268,7 @@ def test_3d_columns_are_copied_to_tracks(tmp_path, monkeypatch):
     assert np.isfinite(row["SphericityMorphologyM1"])
 
 
-def test_unmatched_track_gets_no_3d_values(tmp_path, monkeypatch):
+def test_unmatched_track_gets_no_3d_values(tmp_path):
     """A second quantify run leaves a now unmatched track with NaN 3D values."""
     mask = np.zeros((1, 6, 20, 20), np.uint16)
     mask[0, 1:4, 8:12, 8:12] = 1
@@ -291,7 +278,6 @@ def test_unmatched_track_gets_no_3d_values(tmp_path, monkeypatch):
         tmp_path,
         [mask],
         points,
-        monkeypatch=monkeypatch,
         main_window=main_window,
     )
     assert df["label_id_m1"].tolist() == [1]
@@ -303,7 +289,6 @@ def test_unmatched_track_gets_no_3d_values(tmp_path, monkeypatch):
         tmp_path,
         [moved],
         points,
-        monkeypatch=monkeypatch,
         main_window=main_window,
     )
     for prefix in (
@@ -330,30 +315,29 @@ def test_strategy_comparison_uses_direct_hits(tmp_path, monkeypatch, caplog):
             [mask],
             [(13, 10, 2)],
             threshold=10,
-            monkeypatch=monkeypatch,
         )
     assert df["label_id_m1"].tolist() == [1]  # direct hit, not the nearer one
     assert "0 under legacy" in caplog.text
     assert "0 under optimal" in caplog.text
 
 
-def test_track_with_unknown_plane_stays_unmatched(tmp_path, monkeypatch):
+def test_track_with_unknown_plane_stays_unmatched(tmp_path):
     """A track whose ZIndex is not in z_values is left unmatched without an error."""
     mask = np.zeros((1, 6, 20, 20), np.uint16)
     mask[0, 1:4, 8:12, 8:12] = 1
-    df = _quantify_3d(tmp_path, [mask], [(10, 10, 9)], monkeypatch=monkeypatch)
+    df = _quantify_3d(tmp_path, [mask], [(10, 10, 9)])
     assert df["ZMorphology"].isna().all()
     assert df["label_id_m1"].tolist() == [0]
 
 
 @pytest.mark.parametrize(
-    ("unknown", "variable"),
-    [("z_step", Z_STEP_ENV), ("pixel", PIXEL_SIZE_ENV)],
+    ("unknown", "element"),
+    [("z_step", "MicrometerPerZStep"), ("pixel", "MicrometerPerPixel")],
 )
 def test_3d_quantify_without_units_measures_nothing(
-    tmp_path, monkeypatch, caplog, unknown, variable
+    tmp_path, caplog, unknown, element
 ):
-    """Without a Z step or pixel size, quantify() on 3D data measures nothing and asks for the variable."""
+    """Without a Z step or pixel size, quantify() on 3D data measures nothing and names what is missing in TATexp.xml."""
     mask = np.zeros((1, 6, 20, 20), np.uint16)
     mask[0, 0:2, 8:12, 8:12] = 1
     main_window = _window_3d(tmp_path, [(11, 10, 1)])
@@ -363,26 +347,23 @@ def test_3d_quantify_without_units_measures_nothing(
             tmp_path,
             [mask],
             [],
-            monkeypatch=monkeypatch,
             main_window=main_window,
             **{unknown: None},
         )
     pd.testing.assert_frame_equal(main_window.track_df, before)
-    assert variable in caplog.text
+    assert element in caplog.text
 
 
-def test_2d_quantify_needs_no_z_step(tmp_path, monkeypatch, caplog):
+def test_2d_quantify_needs_no_z_step(tmp_path, caplog):
     """2D data is measured as before when no Z step or pixel size is set."""
-    monkeypatch.delenv(Z_STEP_ENV, raising=False)
-    monkeypatch.delenv(PIXEL_SIZE_ENV, raising=False)
     main_window = make_fake_main_window(tmp_path)
     with caplog.at_level(logging.ERROR):
         quantify(main_window, progress_cb=lambda *a: None)
     assert main_window.track_df["AreaMorphologyM1"].tolist() == [9, 9]
-    assert Z_STEP_ENV not in caplog.text
+    assert "MicrometerPerZStep" not in caplog.text
 
 
-def test_tracks_without_zindex_column_are_on_plane_1(tmp_path, monkeypatch):
+def test_tracks_without_zindex_column_are_on_plane_1(tmp_path):
     """With 3D masks, a track table without ZIndex (all points on plane 1) is read as plane 1 (D3)."""
     mask = np.zeros((1, 6, 20, 20), np.uint16)
     mask[0, 0:2, 8:12, 8:12] = 1
@@ -391,7 +372,6 @@ def test_tracks_without_zindex_column_are_on_plane_1(tmp_path, monkeypatch):
         tmp_path,
         [mask],
         [(11, 10, 1)],
-        monkeypatch=monkeypatch,
         drop_zindex=True,
     )
     assert df["ZMorphology"].tolist() == [0.0]

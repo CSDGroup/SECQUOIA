@@ -10,6 +10,11 @@ plane without mask file is an empty plane in its place). In 2D,
 (``_finish_loading_steps``, ``_process_one_position`` and
 ``_measure_current_position``), loading calls ``ensure_3d_units()``, which asks
 for a missing Z step in a window instead of only logging it.
+
+3D update (Module 13): ``change_z_step()`` (File > "Change Z step") asks for a
+new Z step, writes it into TATexp.xml and measures every position again;
+``can_change_z_step()`` says when that is possible (3D, TATexp.xml and Z step
+known, no load running).
 """
 
 from __future__ import annotations
@@ -30,6 +35,7 @@ import pandas as pd
 from qtpy.QtCore import QObject, Qt, QTimer, Signal, Slot
 from qtpy.QtWidgets import QApplication, QLabel, QProgressBar
 
+from SECQUOIA.core import zstack
 from SECQUOIA.core.basic_correction import (
     _prepare_basic_correction_inputs,
     apply_basic_correction,
@@ -42,7 +48,10 @@ from SECQUOIA.core.gap_filling import add_missing_rows
 from SECQUOIA.core.memmap_store import cleanup_memmaps, mask_file_allocator
 from SECQUOIA.core.project_state import save_track_df
 from SECQUOIA.core.quantification import quantify
-from SECQUOIA.core.segmentation.mask_io import load_masks
+from SECQUOIA.core.segmentation.mask_io import (
+    load_masks,
+    save_masks_incremental,
+)
 from SECQUOIA.core.tracking.track_data import (
     _apply_import_realtime_to_track_df,
     _load_cached_position_measurements,
@@ -51,7 +60,11 @@ from SECQUOIA.core.tracking.track_data import (
     apply_derived_features,
 )
 from SECQUOIA.gui.curation_tree import update_list
-from SECQUOIA.gui.dialogs.z_step_dialog import ensure_3d_units
+from SECQUOIA.gui.dialogs.z_step_dialog import (
+    ask_new_z_step,
+    ensure_3d_units,
+    save_z_step,
+)
 from SECQUOIA.utils.io_reload import LoadCancelled, read_text_with_reload
 from SECQUOIA.utils.positions import (
     detected_position_numbers,
@@ -1053,6 +1066,70 @@ def _split_untracked_positions(
     kept = [(n, p) for n, p in items if counts.get(n, 0) > 0]
     skipped = [n for n, _p in items if counts.get(n, 0) == 0]
     return kept, skipped
+
+
+def can_change_z_step(main_window) -> bool:
+    """True when "Change Z step" can work: 3D data with a loaded TATexp.xml
+    and a known Z step, and no load, position switch or Z step change
+    running."""
+    tat = getattr(getattr(main_window, "clt_parser", None), "tat", None)
+    return (
+        zstack.is_3d(main_window)
+        and tat is not None
+        and zstack.z_step_um(main_window) is not None
+        and not getattr(main_window, "_loading_in_progress", False)
+        and not getattr(main_window, "_switching_position", False)
+        and not getattr(main_window, "_z_step_change_in_progress", False)
+    )
+
+
+def change_z_step(main_window) -> None:
+    """Ask for a new Z step; if it changed, save it in TATexp.xml and measure
+    every position again (volumes depend on it). Does nothing in 2D, without
+    a TATexp.xml or a known Z step, or during a load."""
+    if not can_change_z_step(main_window):
+        return
+    current = zstack.z_step_um(main_window)
+    value = ask_new_z_step(
+        main_window,
+        os.path.basename(main_window.xml_path or ""),
+        current,
+    )
+    if value is None or value == current:
+        return
+    LOG.info(
+        "3D data: Z step changed from %s to %s µm; "
+        "measuring every position again",
+        current,
+        value,
+    )
+    main_window._z_step_change_in_progress = True
+    try:
+        # Unsaved mask corrections would be lost when the masks are reloaded.
+        try:
+            save_masks_incremental(main_window)
+        except (
+            RuntimeError,
+            AttributeError,
+            ValueError,
+            TypeError,
+            OSError,
+        ) as e:
+            LOG.warning("[z step] save_masks_incremental: %s", e)
+        try:
+            save_track_df(main_window)
+        except (
+            RuntimeError,
+            AttributeError,
+            ValueError,
+            TypeError,
+            OSError,
+        ) as e:
+            LOG.warning("[z step] save_track_df: %s", e)
+        save_z_step(main_window, value)
+        run_all_positions(main_window)
+    finally:
+        main_window._z_step_change_in_progress = False
 
 
 def run_all_positions(main_window) -> None:

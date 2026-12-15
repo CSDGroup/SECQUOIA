@@ -26,6 +26,8 @@ from qtpy.QtWidgets import (
     QShortcut,
 )
 
+from SECQUOIA.core.tatexp_xml import write_z_step
+
 EXP = "20261207TE01"
 N_TIMES, N_PLANES, SIZE = 3, 8, 48
 LOAD_TIMEOUT_S = 50
@@ -212,9 +214,9 @@ def _process(app, rounds=20):
 def loaded(tmp_path_factory):
     """The real window with the 3D test experiment loaded through run_loading."""
     experiment = _write_experiment(tmp_path_factory.mktemp("e2e"))
+    write_z_step(experiment / f"{EXP}_TATexp.xml", 2.0)
     with pytest.MonkeyPatch.context() as mp:
         mp.setenv("QT_QPA_PLATFORM", "offscreen")
-        mp.setenv("SECQUOIA_Z_STEP_UM", "2")
         for kind in ("warning", "information", "critical", "question"):
             mp.setattr(
                 QMessageBox,

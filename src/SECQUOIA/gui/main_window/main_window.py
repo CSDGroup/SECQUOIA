@@ -1,4 +1,9 @@
-"""MainWindow: the top level widget, its instance state, menus, and layout."""
+"""MainWindow: the top level widget, its instance state, menus, and layout.
+
+3D update (Module 13): the File menu has "Change Z step" after "Open a
+Project", enabled for 3D data with a known Z step only
+(``_update_z_step_action``); it calls ``loading_pipeline.change_z_step``.
+"""
 
 import logging
 import webbrowser
@@ -53,6 +58,7 @@ from SECQUOIA.gui.loading.load_data import load_data_window
 from SECQUOIA.gui.loading.loading_dialogs import (
     open_load_previous_project_gui,
 )
+from SECQUOIA.gui.loading_pipeline import can_change_z_step, change_z_step
 from SECQUOIA.gui.main_window.curation_tree import CurationTree
 from SECQUOIA.gui.main_window.dynamics_plot_grid import DynamicsPlotGrid
 from SECQUOIA.gui.main_window.dynamics_plot_lineage_panel import (
@@ -447,6 +453,10 @@ class MainWindow(
             )  # Dictionary storing plot marker items that indicate outlier time points with orange stars.
             self.jump_channel = None  # Selected channel for jump within channel to next time point
 
+    def _update_z_step_action(self) -> None:
+        """Enable "Change Z step" when ``can_change_z_step`` says so."""
+        self.action_z_step.setEnabled(can_change_z_step(self))
+
     def _build_ui(self) -> None:
         """Build the menu bar, tree/fate-button panel, napari viewers, and assemble the main layout."""
         layout = QVBoxLayout()
@@ -761,6 +771,12 @@ class MainWindow(
             partial(open_load_previous_project_gui, self)
         )
         file_menu.addAction(Open_data_action)
+
+        self.action_z_step = QAction("Change Z step", self)
+        self.action_z_step.triggered.connect(partial(change_z_step, self))
+        self.action_z_step.setEnabled(False)
+        file_menu.addAction(self.action_z_step)
+        file_menu.aboutToShow.connect(self._update_z_step_action)
 
         cytometric_analysis = QAction("Cytometric Analysis (Ctrl+F)", self)
         cytometric_analysis.triggered.connect(self.open_cytometric_analysis)

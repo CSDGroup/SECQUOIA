@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import imageio.v2 as imageio
 import numpy as np
 import pytest
+from conftest import set_3d_units
 
 from SECQUOIA.core import fluorescence_loading
 from SECQUOIA.core.fluorescence_loading import load_fl_channels
@@ -15,7 +16,6 @@ from SECQUOIA.core.quantification.measure import measure_objects
 from SECQUOIA.core.quantification.naming import FeatureNaming
 from SECQUOIA.core.quantification.progress import ProgressReporter
 from SECQUOIA.core.segmentation.mask_io import load_masks
-from SECQUOIA.core.zstack import PIXEL_SIZE_ENV, Z_STEP_ENV
 from SECQUOIA.gui import loading_pipeline
 from SECQUOIA.gui.dialogs import arithmetic_dialog
 from SECQUOIA.gui.dialogs.arithmetic_dialog import (
@@ -153,13 +153,10 @@ def test_a_plane_without_any_mask_file_is_empty_and_aligned(tmp_path):
     assert stack[0, 1].max() == 12
 
 
-def test_intensities_are_measured_when_a_mask_plane_is_missing(
-    tmp_path, monkeypatch
-):
+def test_intensities_are_measured_when_a_mask_plane_is_missing(tmp_path):
     """Intensities are measured when a plane has no mask file at all."""
-    monkeypatch.setenv(Z_STEP_ENV, "2")
-    monkeypatch.setenv(PIXEL_SIZE_ENV, "0.325")
     window, stack = _load_missing_plane_experiment(tmp_path)
+    set_3d_units(window)
     window.labels = [stack]
     window.basic = SimpleNamespace(flag=False)
     rows = measure_objects(

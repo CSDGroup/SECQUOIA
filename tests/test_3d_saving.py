@@ -8,7 +8,7 @@ import imageio.v2 as imageio
 import numpy as np
 import pandas as pd
 import pytest
-from conftest import make_fake_main_window
+from conftest import make_fake_main_window, set_3d_units
 from test_mask_measurement_update import FakeLabelsLayer
 
 from SECQUOIA.core import zstack
@@ -26,7 +26,6 @@ from SECQUOIA.core.segmentation.mask_io import (
     load_masks,
     save_masks_incremental,
 )
-from SECQUOIA.core.zstack import PIXEL_SIZE_ENV, Z_STEP_ENV
 from SECQUOIA.gui import loading_pipeline
 
 POS = "exp_p0001"
@@ -260,15 +259,10 @@ def test_2d_saving_writes_the_same_bytes_as_before(tmp_path, fake_main_window):
 # ---------------------------------------------------------------------------
 
 
-def _remeasure_window(tmp_path, monkeypatch, *, track=None, units=True):
+def _remeasure_window(tmp_path, *, track=None, units=True):
     """Fake 3D window: (1, 6, 20, 20) varying image, one track row, two stacked labels."""
-    if units:
-        monkeypatch.setenv(Z_STEP_ENV, "2")
-        monkeypatch.setenv(PIXEL_SIZE_ENV, "0.325")
-    else:
-        monkeypatch.delenv(Z_STEP_ENV, raising=False)
-        monkeypatch.setenv(PIXEL_SIZE_ENV, "0.325")
     mw = make_fake_main_window(tmp_path)
+    set_3d_units(mw, z_step=2.0 if units else None)
     rng = np.random.default_rng(1)
     mw.images = {"w01": rng.uniform(1, 100, (1, 6, 20, 20)).astype(np.float32)}
     mw.z_values = [1, 2, 3, 4, 5, 6]
@@ -296,9 +290,9 @@ def _target(mw, layer):
     return resolve_edit_target(mw, layer, ident="fake-001", t=0)
 
 
-def test_image_2d_returns_the_volume_of_a_4d_stack(tmp_path, monkeypatch):
+def test_image_2d_returns_the_volume_of_a_4d_stack(tmp_path):
     """A (T, Z, Y, X) stack gives the (Z, Y, X) volume, a (T, Y, X) stack still gives (Y, X)."""
-    mw, _ = _remeasure_window(tmp_path, monkeypatch)
+    mw, _ = _remeasure_window(tmp_path)
     volume = image_2d(mw, "NoBgCorrected", "w01", 0)
     assert volume.shape == (6, 20, 20)
     assert np.array_equal(volume, mw.images["w01"][0])
@@ -306,9 +300,9 @@ def test_image_2d_returns_the_volume_of_a_4d_stack(tmp_path, monkeypatch):
     assert image_2d(mw, "NoBgCorrected", "w01", 0).shape == (20, 20)
 
 
-def test_edit_target_reads_the_label_in_the_track_plane(tmp_path, monkeypatch):
+def test_edit_target_reads_the_label_in_the_track_plane(tmp_path):
     """Two objects stacked in Z: the target is the label found in the plane of the track."""
-    mw, layer = _remeasure_window(tmp_path, monkeypatch)
+    mw, layer = _remeasure_window(tmp_path)
     mw.track_df["ZMorphology"] = 4.0
     target = _target(mw, layer)
     assert target.label_id == 2
@@ -318,10 +312,10 @@ def test_edit_target_reads_the_label_in_the_track_plane(tmp_path, monkeypatch):
 
 
 def test_anchor_plane_falls_back_to_the_object_plane_then_the_viewer(
-    tmp_path, monkeypatch
+    tmp_path,
 ):
     """Without ZMorphology the plane is round(ZMorphologyM1), then the viewer plane."""
-    mw, layer = _remeasure_window(tmp_path, monkeypatch)
+    mw, layer = _remeasure_window(tmp_path)
     mw.track_df = mw.track_df.drop(columns="ZMorphology")
     mw.track_df["ZMorphologyM1"] = 4.4
     assert _target(mw, layer).label_id == 2
@@ -336,11 +330,9 @@ def test_anchor_plane_falls_back_to_the_object_plane_then_the_viewer(
     assert _target(mw, layer).label_id == 1
 
 
-def test_background_under_the_anchor_keeps_the_linked_label(
-    tmp_path, monkeypatch
-):
+def test_background_under_the_anchor_keeps_the_linked_label(tmp_path):
     """Erasing the label in the track plane keeps the linked label; erasing it everywhere gives 0."""
-    mw, layer = _remeasure_window(tmp_path, monkeypatch)
+    mw, layer = _remeasure_window(tmp_path)
     layer.data[0, 1][layer.data[0, 1] == 1] = 0
     assert _target(mw, layer).label_id == 1
     layer.data[layer.data == 1] = 0
@@ -348,10 +340,10 @@ def test_background_under_the_anchor_keeps_the_linked_label(
 
 
 def test_remeasured_object_equals_a_full_measurement_of_the_time_point(
-    tmp_path, monkeypatch
+    tmp_path,
 ):
     """After an edit, the re-measured columns equal those of measure_frame on the volume."""
-    mw, layer = _remeasure_window(tmp_path, monkeypatch)
+    mw, layer = _remeasure_window(tmp_path)
     layer.data[0, 2, 7:10, 7:12] = 0
     target = _target(mw, layer)
     assert target.label_id == 1
@@ -395,21 +387,18 @@ def test_remeasured_object_equals_a_full_measurement_of_the_time_point(
     assert row["ZMorphology"] == 1.0  # the track plane is never overwritten
 
 
-def test_3d_remeasure_without_units_names_the_variable(
-    tmp_path, monkeypatch, caplog
-):
-    """Without the Z step, no target is resolved, the log names the variable and track_df is unchanged."""
-    mw, layer = _remeasure_window(tmp_path, monkeypatch, units=False)
+def test_3d_remeasure_without_units_names_the_tatexp_element(tmp_path, caplog):
+    """Without the Z step, no target is resolved, the log names MicrometerPerZStep and track_df is unchanged."""
+    mw, layer = _remeasure_window(tmp_path, units=False)
     before = mw.track_df.copy()
     with caplog.at_level(logging.ERROR):
         assert _target(mw, layer) is None
-    assert Z_STEP_ENV in caplog.text
+    assert "MicrometerPerZStep" in caplog.text
     assert mw.track_df.equals(before)
 
 
-def test_2d_edit_target_unchanged(tmp_path, monkeypatch):
+def test_2d_edit_target_unchanged(tmp_path):
     """With (T, Y, X) labels the target is labels[y, x] and no units are needed."""
-    monkeypatch.delenv(Z_STEP_ENV, raising=False)
     mw = make_fake_main_window(tmp_path)
     mw.current_TrackNumber_plot = 1
     layer = FakeLabelsLayer(name="Segmentation1", data=mw.labels[0])
@@ -461,11 +450,10 @@ def _cuboid_labels():
     return labels
 
 
-def _edit_window_3d(tmp_path, monkeypatch, labels):
+def _edit_window_3d(tmp_path, labels):
     """Quantify a 3D fake experiment (two tracks, three objects) and add the edit-path attributes."""
-    for name, value in ((Z_STEP_ENV, "2"), (PIXEL_SIZE_ENV, "0.325")):
-        monkeypatch.setenv(name, value)
     mw = make_fake_main_window(tmp_path)
+    set_3d_units(mw)
     mw.images = {"w01": np.ones((1, 6, 20, 20), np.float32)}
     mw.z_values = [1, 2, 3, 4, 5, 6]
     mw.threshold = 8
@@ -527,7 +515,7 @@ def test_frame_centroids_of_a_volume_are_x_y_z():
 
 @pytest.mark.gui
 def test_3d_edit_on_unchanged_masks_keeps_every_column(
-    tmp_path, monkeypatch, patch_collaborators
+    tmp_path, patch_collaborators
 ):
     """Running the update on unchanged 3D labels leaves every measurement, distance and candidate of track 1 as quantify wrote it."""
     from test_mask_measurement_update import (
@@ -537,7 +525,7 @@ def test_3d_edit_on_unchanged_masks_keeps_every_column(
     )
 
     labels = _cuboid_labels()
-    mw = _edit_window_3d(tmp_path, monkeypatch, labels)
+    mw = _edit_window_3d(tmp_path, labels)
     before = _row_of_track(mw.track_df, 1).copy()
     assert before["label_id_m1"] == 1
     assert before["alt_label_id_m1"] == 2
@@ -554,9 +542,7 @@ def test_3d_edit_on_unchanged_masks_keeps_every_column(
 
 
 @pytest.mark.gui
-def test_3d_edit_matches_a_full_recomputation(
-    tmp_path, monkeypatch, patch_collaborators
-):
+def test_3d_edit_matches_a_full_recomputation(tmp_path, patch_collaborators):
     """After erasing part of the linked object in one plane, the update equals a full quantify of the edited labels for track 1."""
     from test_mask_measurement_update import (
         make_layer,
@@ -568,10 +554,8 @@ def test_3d_edit_matches_a_full_recomputation(
     edited = original.copy()
     edited[0, 2, 8:12, 8:10] = 0  # erase half of object 1 in its last plane
 
-    reference = _edit_window_3d(tmp_path / "reference", monkeypatch, edited)
-    incremental = _edit_window_3d(
-        tmp_path / "incremental", monkeypatch, original
-    )
+    reference = _edit_window_3d(tmp_path / "reference", edited)
+    incremental = _edit_window_3d(tmp_path / "incremental", original)
     run_update(
         incremental, make_layer("Segmentation1", edited), patch_collaborators
     )
@@ -581,9 +565,7 @@ def test_3d_edit_matches_a_full_recomputation(
     assert (
         inc_row["VolumeMorphologyM1"]
         != _row_of_track(
-            _edit_window_3d(
-                tmp_path / "plain", monkeypatch, original
-            ).track_df,
+            _edit_window_3d(tmp_path / "plain", original).track_df,
             1,
         )["VolumeMorphologyM1"]
     )

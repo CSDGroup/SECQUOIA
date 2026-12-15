@@ -456,6 +456,14 @@ def make_fake_main_window(tmp_path, *, basic=None) -> SimpleNamespace:
     )
 
 
+def set_3d_units(window, z_step=2.0, pixel=0.325) -> None:
+    """Give ``window`` a TATexp stand-in holding the Z step and pixel size
+    in µm (None means the file has no value)."""
+    window.clt_parser = SimpleNamespace(
+        tat=SimpleNamespace(um_per_z_step=z_step, um_per_px=pixel)
+    )
+
+
 def assert_column_values(
     df: pd.DataFrame,
     column: str,

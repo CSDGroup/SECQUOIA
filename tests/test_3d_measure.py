@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from conftest import make_fake_main_window
+from conftest import make_fake_main_window, set_3d_units
 from skimage.measure import regionprops_table
 
 from SECQUOIA.core.quantification import quantify
@@ -21,7 +21,6 @@ from SECQUOIA.core.quantification.naming import (
     label_column,
 )
 from SECQUOIA.core.quantification.progress import ProgressReporter
-from SECQUOIA.core.zstack import PIXEL_SIZE_ENV, Z_STEP_ENV
 
 
 def _two_object_volume():
@@ -112,10 +111,8 @@ def test_3d_frame_leaves_2d_only_shapes_empty():
     np.testing.assert_array_equal(area, [12, 36])
 
 
-def test_measure_objects_measures_volumes(monkeypatch):
+def test_measure_objects_measures_volumes():
     """measure_objects() measures (T, Z, Y, X) data and writes Z columns."""
-    monkeypatch.delenv(Z_STEP_ENV, raising=False)
-    monkeypatch.delenv(PIXEL_SIZE_ENV, raising=False)
     labels, image = _two_object_volume()
     window = _main_window_3d(
         {"w01": np.stack([image, image])},
@@ -257,16 +254,15 @@ def test_single_object_uses_the_whole_stack():
     np.testing.assert_array_equal(first.extra["TouchesZEdge"], [1.0])
 
 
-def test_rows_carry_3d_columns(monkeypatch):
+def test_rows_carry_3d_columns():
     """measure_objects() writes the four 3D values per mask."""
-    monkeypatch.setenv(Z_STEP_ENV, "2")
-    monkeypatch.setenv(PIXEL_SIZE_ENV, "0.325")
     labels, image = _two_object_volume()
     window = _main_window_3d(
         {"w01": np.stack([image, image])},
         [np.stack([labels, labels])],
         [1, 2, 3, 4, 5],
     )
+    set_3d_units(window)
     rows = _measure_rows(window)
     assert rows
     for row in rows:
@@ -282,14 +278,11 @@ def test_rows_carry_3d_columns(monkeypatch):
         )
 
 
-def test_quantify_3d_leaves_2d_only_columns_empty(
-    tmp_path, no_progress, monkeypatch
-):
+def test_quantify_3d_leaves_2d_only_columns_empty(tmp_path, no_progress):
     """After quantify() on 3D data the perimeter, eccentricity and
     orientation columns are empty, while 2D data keeps its values."""
-    monkeypatch.setenv(Z_STEP_ENV, "2")
-    monkeypatch.setenv(PIXEL_SIZE_ENV, "0.325")
     main_window = make_fake_main_window(tmp_path / "3d")
+    set_3d_units(main_window)
     image = np.zeros((2, 3, 10, 10), dtype=np.float32)
     image[0, :, 2:5, 2:5] = 10
     image[1, :, 2:5, 2:5] = 20

@@ -15,9 +15,10 @@ units as the full measurement:
   shape, so every channel with a frame is re-measured.
 - ``image_2d`` returns the (Z, Y, X) volume of a (T, Z, Y, X) stack.
 - ``resolve_edit_target`` needs the 3D units (``missing_3d_units``); without
-  them it logs one error naming the variables and returns None. It reads the
-  label at ``labels[z, y, x]`` in the track plane (``ZMorphology``, else the
-  rounded ``ZMorphologyM#``, else the plane shown by the viewer, else 0). On
+  them it logs one error naming what is missing in TATexp.xml and returns
+  None. It reads the label at ``labels[z, y, x]`` in the track plane
+  (``ZMorphology``, else the rounded ``ZMorphologyM#``, else the plane shown
+  by the viewer, else 0). On
   background it keeps the linked label ``label_id_m#`` if that object still
   exists, else 0. ``EditTarget.labels2d`` holds the volume.
 - ``measure_edit`` passes ``zstack.measurement_geometry`` and also returns the
@@ -257,8 +258,8 @@ def resolve_edit_target(
     missing_units = zstack.missing_3d_units(main_window)
     if missing_units:
         LOG.error(
-            "3D measurements need %s; set it and restart. The edit is kept "
-            "but the measurements are not updated.",
+            "3D measurements need %s. The edit is kept but the "
+            "measurements are not updated.",
             ", ".join(missing_units),
         )
         return None

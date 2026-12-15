@@ -7,6 +7,7 @@ real-window load patches ``ask_z_step`` to stand in for the user.
 
 import logging
 import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import pandas as pd
@@ -15,14 +16,17 @@ from qtpy.QtCore import QCoreApplication, QEvent, Qt
 from qtpy.QtTest import QTest
 from qtpy.QtWidgets import QApplication, QDialog, QMessageBox
 from test_3d_end_to_end import (
+    EXP,
     LOAD_TIMEOUT_S,
     N_TIMES,
     _build_window,
     _close_window,
     _write_experiment,
 )
+from test_3d_tatexp_z_step import _tatexp
 
 from SECQUOIA.core import zstack
+from SECQUOIA.core.tatexp_xml import TATParser, write_z_step
 from SECQUOIA.core.tracking import track_data
 from SECQUOIA.gui.dialogs import z_step_dialog
 from SECQUOIA.gui.dialogs.z_step_dialog import ZStepDialog, ensure_3d_units
@@ -44,27 +48,24 @@ def dialog(qapp):
     QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
 
 
-def _fake_window(um_per_px=0.325, n_planes=8):
-    """A stand-in window with the attributes ensure_3d_units reads."""
+def _fake_window(tmp_path, um_per_px=0.325, n_planes=8, name="20261214TE01"):
+    """A stand-in window with a real TATexp.xml (no Z step) in tmp_path."""
+    path = _tatexp(tmp_path, name=name)
+    tat = TATParser.from_xml(path)
+    tat.um_per_px = um_per_px
     return SimpleNamespace(
         z_values=list(range(1, n_planes + 1)),
-        clt_parser=SimpleNamespace(tat=SimpleNamespace(um_per_px=um_per_px)),
+        xml_path=str(path),
+        clt_parser=SimpleNamespace(tat=tat),
     )
 
 
 @pytest.fixture
-def no_env(monkeypatch):
-    """Remove both unit environment variables."""
-    monkeypatch.delenv(zstack.Z_STEP_ENV, raising=False)
-    monkeypatch.delenv(zstack.PIXEL_SIZE_ENV, raising=False)
-
-
-@pytest.fixture
-def calls(monkeypatch, no_env):
+def calls(monkeypatch):
     """Patch the window and the warning to record their calls; typed value 2.5."""
     record = SimpleNamespace(ask=0, warn=[], value=2.5)
 
-    def ask(parent=None):
+    def ask(parent=None, file_name=""):
         record.ask += 1
         return record.value
 
@@ -111,79 +112,76 @@ def test_ok_closes_the_window_with_the_value(dialog):
     assert not dialog.isVisible()
 
 
-def test_a_typed_z_step_is_used(calls, caplog):
-    """A Z step typed in the window is stored, used by zstack and written to the log."""
-    window = _fake_window()
+def test_a_typed_z_step_is_used(calls, caplog, tmp_path):
+    """A Z step typed in the window is used by zstack, saved in the file and logged."""
+    window = _fake_window(tmp_path)
     with caplog.at_level(logging.INFO):
         assert ensure_3d_units(window) is True
-    assert window.z_step_um == 2.5
     assert zstack.z_step_um(window) == 2.5
+    assert TATParser.from_xml(window.xml_path).um_per_z_step == 2.5
     assert calls.warn == []
-    assert "Z step 2.5" in caplog.text
+    assert "saved in" in caplog.text
 
 
-def test_no_window_when_the_environment_variable_is_set(calls, monkeypatch):
-    """With SECQUOIA_Z_STEP_UM set, nothing is asked."""
-    monkeypatch.setenv(zstack.Z_STEP_ENV, "2")
-    assert ensure_3d_units(_fake_window()) is True
-    assert calls.ask == 0
-
-
-def test_no_window_for_2d_data(calls):
+def test_no_window_for_2d_data(calls, tmp_path):
     """A 2D experiment is never asked for a Z step."""
-    assert ensure_3d_units(_fake_window(n_planes=1)) is True
+    assert ensure_3d_units(_fake_window(tmp_path, n_planes=1)) is True
     assert calls.ask == 0
 
 
-def test_a_missing_pixel_size_is_named_once(calls):
-    """Without a pixel size, one warning names SECQUOIA_PIXEL_SIZE_UM, even over several calls."""
-    window = _fake_window(um_per_px=None)
+def test_a_missing_pixel_size_is_named_once(calls, tmp_path):
+    """Without a pixel size, one warning names MicrometerPerPixel, even over several calls."""
+    window = _fake_window(tmp_path, um_per_px=None)
     calls.value = 2.0
     assert ensure_3d_units(window) is False
     assert ensure_3d_units(window) is False
     assert calls.ask == 1
     assert len(calls.warn) == 1
-    assert "SECQUOIA_PIXEL_SIZE_UM" in calls.warn[0][2]
+    assert "MicrometerPerPixel in TATexp.xml" in calls.warn[0][2]
 
 
-def test_opening_another_experiment_asks_again(calls):
-    """A Z step typed for one experiment folder is asked again for another folder, not for the same one."""
-    window = _fake_window()
-    window.folder = "A"
+def test_another_experiment_uses_its_own_file(calls, tmp_path):
+    """A Z step typed for one experiment is not reused for another, whose file has none, and is not asked again for the first."""
+    window = _fake_window(tmp_path, name="20261214TEA")
+    xml_a, tat_a = window.xml_path, window.clt_parser
     calls.value = 2.0
     assert ensure_3d_units(window) is True
     assert ensure_3d_units(window) is True
     assert calls.ask == 1
-    window.folder = "B"
+    other = _fake_window(tmp_path, name="20261214TEB")
+    window.xml_path, window.clt_parser = other.xml_path, other.clt_parser
+    assert ensure_3d_units(window) is True
+    assert calls.ask == 2
+    window.xml_path = xml_a
+    window.clt_parser = SimpleNamespace(tat=TATParser.from_xml(xml_a))
+    assert tat_a is not window.clt_parser.tat
     assert ensure_3d_units(window) is True
     assert calls.ask == 2
 
 
-def test_a_zero_answer_is_not_stored(calls):
-    """A window that ends without a value above 0 leaves the Z step unset."""
-    window = _fake_window()
+def test_a_zero_answer_is_not_stored(calls, tmp_path):
+    """A window that ends without a value above 0 leaves the Z step unset and the file unchanged."""
+    window = _fake_window(tmp_path)
     calls.value = 0.0
     ensure_3d_units(window)
-    assert getattr(window, "z_step_um", None) is None
+    assert TATParser.from_xml(window.xml_path).um_per_z_step is None
+    assert zstack.z_step_um(window) is None
 
 
-def test_a_new_experiment_forgets_the_typed_z_step():
-    """Loading another experiment clears the typed Z step and the warning flag."""
+def test_a_new_experiment_forgets_the_pixel_size_warning():
+    """Loading another experiment clears the warning flag."""
     from SECQUOIA.gui.loading.load_data.load_data_reset import (
         _reset_loaded_experiment,
     )
 
-    window = SimpleNamespace(z_step_um=2.0, _3d_units_warned=True)
+    window = SimpleNamespace(_3d_units_warned=True)
     _reset_loaded_experiment(window)
-    assert window.z_step_um is None
     assert window._3d_units_warned is False
 
 
 def _never_block(monkeypatch):
     """Make every message box and modal dialog return at once, so no test blocks."""
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
-    monkeypatch.delenv(zstack.Z_STEP_ENV, raising=False)
-    monkeypatch.delenv(zstack.PIXEL_SIZE_ENV, raising=False)
     for kind in ("warning", "information", "critical", "question"):
         monkeypatch.setattr(
             QMessageBox,
@@ -223,7 +221,7 @@ def test_loading_3d_without_z_step_asks_then_measures(tmp_path, monkeypatch):
     _never_block(monkeypatch)
     asked = []
 
-    def ask(parent=None):
+    def ask(parent=None, file_name=""):
         asked.append(1)
         return 2.0
 
@@ -232,12 +230,16 @@ def test_loading_3d_without_z_step_asks_then_measures(tmp_path, monkeypatch):
     from SECQUOIA.gui.loading_pipeline import run_loading
 
     app = QApplication.instance() or QApplication([])
-    window = _build_window(_write_experiment(tmp_path))
+    experiment = _write_experiment(tmp_path)
+    window = _build_window(experiment)
     try:
         run_loading(window)
         _wait_for_load(app, window)
         assert len(asked) == 1
-        assert window.z_step_um == 2.0
+        assert zstack.z_step_um(window) == 2.0
+        assert b'<MicrometerPerZStep value="2.000000"/>' in (
+            Path(window.xml_path).read_bytes()
+        )
         assert "VolumeMorphologyM1" in window.track_df.columns
         assert window.track_df["label_id_m1"].notna().any()
     finally:
@@ -248,12 +250,13 @@ def test_loading_3d_without_z_step_asks_then_measures(tmp_path, monkeypatch):
 def test_an_unmeasured_3d_cache_is_measured_again(tmp_path, monkeypatch):
     """A 3D table saved without measurements is not reused: the load measures again."""
     _never_block(monkeypatch)
-    monkeypatch.setenv(zstack.Z_STEP_ENV, "2")
 
     from SECQUOIA.gui.loading_pipeline import run_loading
 
     app = QApplication.instance() or QApplication([])
-    window = _build_window(_write_experiment(tmp_path))
+    experiment = _write_experiment(tmp_path)
+    write_z_step(experiment / f"{EXP}_TATexp.xml", 2.0)
+    window = _build_window(experiment)
     try:
         path = track_data._position_csv_path(window, 1, 1, N_TIMES)
         window.track_df.to_csv(path, index=False)
@@ -264,3 +267,23 @@ def test_an_unmeasured_3d_cache_is_measured_again(tmp_path, monkeypatch):
         assert "label_id_m1" in pd.read_csv(path).columns
     finally:
         _delete_window(app, window)
+
+
+@pytest.mark.gui
+def test_the_change_window_starts_at_the_current_value_and_can_be_cancelled(
+    qapp,
+):
+    """The change window shows the current value, has Cancel, and Escape closes it as rejected."""
+    d = ZStepDialog(current=2.0, file_name="X_TATexp.xml")
+    try:
+        d.show()
+        assert d.spin.value() == 2.0
+        assert d.cancel_button is not None
+        assert d.windowFlags() & Qt.WindowCloseButtonHint
+        QTest.keyClick(d, Qt.Key_Escape)
+        assert not d.isVisible()
+        assert d.result() == QDialog.Rejected
+    finally:
+        d.hide()
+        d.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)

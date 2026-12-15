@@ -5,16 +5,9 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from conftest import set_3d_units
 
 from SECQUOIA.core import zstack
-
-
-@pytest.fixture
-def no_env(monkeypatch):
-    """Remove both unit environment variables for this test."""
-    monkeypatch.delenv(zstack.Z_STEP_ENV, raising=False)
-    monkeypatch.delenv(zstack.PIXEL_SIZE_ENV, raising=False)
-    return monkeypatch
 
 
 def test_plane_index_scalar_and_array():
@@ -69,65 +62,62 @@ def test_filename_without_z_is_none():
     assert zstack.filename_z_number("240323MA35_p0001_t00001_w00.png") is None
 
 
-def test_z_scale_from_environment(no_env):
-    """z_scale is Z step / pixel size, both read from the environment."""
-    no_env.setenv(zstack.Z_STEP_ENV, "2")
-    no_env.setenv(zstack.PIXEL_SIZE_ENV, "0.325")
-    assert zstack.z_scale(SimpleNamespace()) == pytest.approx(6.1538, abs=1e-4)
+def test_z_scale_from_tatexp():
+    """z_scale is Z step / pixel size, both read from the loaded TATexp.xml."""
+    window = SimpleNamespace()
+    set_3d_units(window)
+    assert zstack.z_scale(window) == pytest.approx(6.1538, abs=1e-4)
 
 
-def test_main_window_values_win(no_env):
-    """The window's Z step and the TATexp.xml pixel size take precedence over
-    the environment variables.
-    """
-    no_env.setenv(zstack.Z_STEP_ENV, "9")
-    no_env.setenv(zstack.PIXEL_SIZE_ENV, "9")
-    window = SimpleNamespace(
-        z_step_um=2.0,
-        clt_parser=SimpleNamespace(tat=SimpleNamespace(um_per_px=0.5)),
-    )
+def test_the_units_come_from_tatexp():
+    """The Z step and the pixel size come from the loaded TATexp.xml, and are None without one."""
+    assert zstack.z_step_um(SimpleNamespace()) is None
+    assert zstack.pixel_size_um(SimpleNamespace()) is None
+    window = SimpleNamespace()
+    set_3d_units(window, z_step=2.0, pixel=0.5)
     assert zstack.z_step_um(window) == 2.0
     assert zstack.pixel_size_um(window) == 0.5
     assert zstack.z_scale(window) == pytest.approx(4.0)
 
 
-def test_z_scale_unknown_returns_one_and_warns(no_env, caplog):
-    """An unknown Z step gives a z_scale of 1.0 and exactly one warning naming
-    the variable to set.
-    """
-    no_env.setenv(zstack.PIXEL_SIZE_ENV, "0.325")
+def test_z_scale_unknown_returns_one_and_warns(caplog):
+    """An unknown Z step gives a z_scale of 1.0 and exactly one warning naming MicrometerPerZStep."""
+    window = SimpleNamespace()
+    set_3d_units(window, z_step=None)
     with caplog.at_level(logging.WARNING, logger=zstack.__name__):
-        assert zstack.z_scale(SimpleNamespace()) == 1.0
+        assert zstack.z_scale(window) == 1.0
     warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
     assert len(warnings) == 1
-    assert zstack.Z_STEP_ENV in warnings[0].getMessage()
+    assert "MicrometerPerZStep" in warnings[0].getMessage()
 
 
-def test_z_scale_ignores_invalid_values(no_env, caplog):
-    """Zero, negative, text and infinite units count as unknown, so z_scale
-    falls back to 1.0 with one warning.
+def test_z_scale_ignores_invalid_values(caplog):
+    """Zero, negative and infinite units count as unknown, so z_scale falls
+    back to 1.0 with one warning.
     """
-    no_env.setenv(zstack.Z_STEP_ENV, "abc")
-    no_env.setenv(zstack.PIXEL_SIZE_ENV, "0")
-    window = SimpleNamespace(z_step_um=-2.0)
+    window = SimpleNamespace(
+        clt_parser=SimpleNamespace(
+            tat=SimpleNamespace(um_per_z_step=-2.0, um_per_px=0)
+        )
+    )
     assert zstack.z_step_um(window) is None
     assert zstack.pixel_size_um(window) is None
     with caplog.at_level(logging.WARNING, logger=zstack.__name__):
         assert zstack.z_scale(window) == 1.0
     warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
     assert len(warnings) == 1
-    no_env.setenv(zstack.Z_STEP_ENV, "inf")
-    assert zstack.z_step_um(SimpleNamespace()) is None
+    set_3d_units(window, z_step=float("inf"))
+    assert zstack.z_step_um(window) is None
 
 
-def test_voxel_volume(no_env):
+def test_voxel_volume():
     """The voxel volume is Z step x pixel size squared, in um3."""
-    no_env.setenv(zstack.Z_STEP_ENV, "2")
-    no_env.setenv(zstack.PIXEL_SIZE_ENV, "0.325")
-    assert zstack.voxel_volume_um3(SimpleNamespace()) == pytest.approx(0.21125)
+    window = SimpleNamespace()
+    set_3d_units(window)
+    assert zstack.voxel_volume_um3(window) == pytest.approx(0.21125)
 
 
-def test_voxel_volume_unknown(no_env):
+def test_voxel_volume_unknown():
     """The voxel volume is None when the units are unknown."""
     assert zstack.voxel_volume_um3(SimpleNamespace()) is None
 
@@ -154,14 +144,16 @@ def test_is_3d():
     assert not zstack.is_3d(SimpleNamespace())
 
 
-def test_measurement_geometry(no_env):
+def test_measurement_geometry():
     """2D data gets no geometry, while 3D data gets z_scale and the voxel
     volume.
     """
-    no_env.setenv(zstack.Z_STEP_ENV, "2")
-    no_env.setenv(zstack.PIXEL_SIZE_ENV, "0.325")
-    assert zstack.measurement_geometry(SimpleNamespace(z_values=[1])) == {}
-    geometry = zstack.measurement_geometry(SimpleNamespace(z_values=[1, 2]))
+    window_2d = SimpleNamespace(z_values=[1])
+    set_3d_units(window_2d)
+    assert zstack.measurement_geometry(window_2d) == {}
+    window_3d = SimpleNamespace(z_values=[1, 2])
+    set_3d_units(window_3d)
+    geometry = zstack.measurement_geometry(window_3d)
     assert set(geometry) == {"z_scale", "voxel_um3"}
     assert geometry["z_scale"] == pytest.approx(6.1538, abs=1e-4)
     assert geometry["voxel_um3"] == pytest.approx(0.21125)
@@ -251,14 +243,13 @@ def test_current_z_on_offscreen_viewer():
         viewer.close()
 
 
-def test_missing_3d_units_names_the_variables(no_env):
-    """[] for 2D, both variable names when neither is set, [] when both are set."""
+def test_missing_3d_units_names_the_tatexp_elements():
+    """[] for 2D; for 3D, the missing TATexp.xml elements, Z step first; [] once both are known."""
     assert zstack.missing_3d_units(SimpleNamespace(z_values=[1])) == []
     window = SimpleNamespace(z_values=[1, 2, 3])
-    missing = zstack.missing_3d_units(window)
-    assert len(missing) == 2
-    assert zstack.Z_STEP_ENV in missing[0]
-    assert zstack.PIXEL_SIZE_ENV in missing[1]
-    no_env.setenv(zstack.Z_STEP_ENV, "2.0")
-    no_env.setenv(zstack.PIXEL_SIZE_ENV, "1.0")
+    assert zstack.missing_3d_units(window) == [
+        "MicrometerPerZStep in TATexp.xml (Z step in µm)",
+        "MicrometerPerPixel in TATexp.xml (pixel size in µm)",
+    ]
+    set_3d_units(window)
     assert zstack.missing_3d_units(window) == []

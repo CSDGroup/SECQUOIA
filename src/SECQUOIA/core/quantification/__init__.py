@@ -15,7 +15,7 @@ from its ``ZIndex``; a missing column means plane 1). Matching uses the label
 under the track point (direct hit) and 3D distances, and the 3D columns of
 the matched object are copied onto the track row. ``quantify`` measures 3D
 data only when the Z step and the pixel size are known: otherwise it logs
-which environment variable to set and measures nothing.
+what is missing in TATexp.xml and measures nothing.
 
 3D update (Module 5): the check for those two values now lives in
 ``zstack.missing_3d_units()``, which the mask arithmetic dialog uses too.
@@ -296,8 +296,7 @@ def quantify(
     missing_units = zstack.missing_3d_units(main_window)
     if missing_units:
         LOG.error(
-            "3D data: environment variable(s) missing: %s. Set them, then "
-            "measure again. Nothing was measured.",
+            "3D data cannot be measured without: %s. Nothing was measured.",
             "; ".join(missing_units),
         )
         return

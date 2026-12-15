@@ -3,13 +3,13 @@
 3D update (Module 5): the masks can be volumes. The operation and the grow or
 shrink run in 3D, with the Z step and the pixel size giving the planes a
 dilation spans (``z_scale``). Without a Z step or pixel size, a 3D run writes
-nothing and the log (and the preview) names the missing variable. A 3D result
-is saved one PNG per plane (``_zNNN`` token, from ``main_window.z_values``).
-The preview shows the plane displayed in viewer 1, computed on the preview
-window plus a margin of the larger dilation, on all planes. The masks of the
-other positions are read on the plane list (``main_window.z_values``), so a
-plane without mask file is an empty plane in its place; in 2D they are read
-as before.
+nothing and the log (and the preview) names what is missing in TATexp.xml.
+A 3D result is saved one PNG per plane (``_zNNN`` token, from
+``main_window.z_values``). The preview shows the plane displayed in viewer 1,
+computed on the preview window plus a margin of the larger dilation, on all
+planes. The masks of the other positions are read on the plane list
+(``main_window.z_values``), so a plane without mask file is an empty plane in
+its place; in 2D they are read as before.
 """
 
 from __future__ import annotations
@@ -664,7 +664,7 @@ class MaskArithmeticDialog(QDialog):
                 missing = zstack.missing_3d_units(self.main_window)
                 if missing:
                     self.preview_label.setText(
-                        "Set before using 3D masks:\n" + "\n".join(missing)
+                        "Missing for 3D masks:\n" + "\n".join(missing)
                     )
                     return
                 mask_crop = self._preview_mask_3d(cfg, slice_a, slice_b)
@@ -735,8 +735,8 @@ class MaskArithmeticDialog(QDialog):
         missing = zstack.missing_3d_units(self.main_window)
         if missing:
             LOG.error(
-                "[bitwise] 3D data: environment variable(s) missing: %s. "
-                "Set them, then run again. Nothing was written.",
+                "[bitwise] 3D masks cannot be combined without: %s. "
+                "Nothing was written.",
                 "; ".join(missing),
             )
             return

@@ -1,7 +1,10 @@
 """Clears main_window state before (re)loading an experiment or dataset.
 
-3D update (follow-up): a new experiment forgets the Z step typed at load and
-the "pixel size missing" warning flag.
+3D update (follow-up): a new experiment forgets the "pixel size missing"
+warning flag.
+
+3D update (Module 13): the Z step is no longer kept on the main window (it
+lives in the loaded TATexp.xml), so there is nothing else to reset.
 """
 
 from __future__ import annotations
@@ -66,7 +69,5 @@ def _reset_loaded_experiment(main_window):
     main_window._features_defaulted = False
     main_window._loading_in_progress = False
 
-    # units typed at load (3D update, follow-up)
-    main_window.z_step_um = None
+    # warning flag of the units check (3D update, follow-up)
     main_window._3d_units_warned = False
-    main_window._3d_units_folder = None

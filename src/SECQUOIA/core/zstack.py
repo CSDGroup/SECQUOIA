@@ -7,11 +7,10 @@ they live in one place:
 - plane_index(), plane_number(), filename_z_number(): convert plane numbers
   (numbered from 1 in file names and in the ZIndex of .clt files) to 0-based
   array indices and back, and read a plane number from a file name.
-- z_step_um(), pixel_size_um(), z_scale(): the units. The pixel size comes
-  from TATexp.xml (else SECQUOIA_PIXEL_SIZE_UM), the Z step from
-  main_window.z_step_um (else SECQUOIA_Z_STEP_UM); z_scale is the number of
-  pixels one Z plane is worth (Z step / pixel size).
-- missing_3d_units(): the environment variables still to set before 3D data
+- z_step_um(), pixel_size_um(), z_scale(): the units. The pixel size and
+  the Z step both come from TATexp.xml; z_scale is the number of pixels one
+  Z plane is worth (Z step / pixel size).
+- missing_3d_units(): what is still missing in TATexp.xml before 3D data
   can be measured or combined ([] for 2D data).
 - voxel_volume_um3(), measurement_geometry(): the geometry that
   measure_frame() needs to measure in 3D ({} for 2D data).
@@ -19,6 +18,15 @@ they live in one place:
 - object_z_range(), ZRange: the first and last plane holding an object and
   the planes in between that miss it (used by the Cell Inspector).
 - THREE_D_PREFIXES: the measurement columns that exist only for 3D data.
+
+3D update (Module 13): the Z step is read from the loaded TATexp.xml
+(``MicrometerPerZStep``), through z_step_from_file(); the window of the
+loading writes a typed value into that file, so nothing is kept on the main
+window any more.
+
+3D update (unit variables removed): the Z step and the pixel size come only
+from TATexp.xml; the two environment variables that used to give them are no
+longer read.
 """
 
 from __future__ import annotations
@@ -32,8 +40,6 @@ import numpy as np
 
 LOG = logging.getLogger(__name__)
 
-Z_STEP_ENV = "SECQUOIA_Z_STEP_UM"
-PIXEL_SIZE_ENV = "SECQUOIA_PIXEL_SIZE_UM"
 DEFAULT_Z_SCALE = 1.0
 
 _Z_TOKEN_RE = re.compile(r"_z(\d{3})")
@@ -103,21 +109,21 @@ def filename_z_number(path) -> int | None:
     return int(match.group(1)) if match else None
 
 
+def z_step_from_file(main_window) -> float | None:
+    """Z step in um from the loaded TATexp.xml, or None when it has none."""
+    tat = getattr(getattr(main_window, "clt_parser", None), "tat", None)
+    return _positive_float(getattr(tat, "um_per_z_step", None))
+
+
 def z_step_um(main_window) -> float | None:
-    """Z step in um: main_window.z_step_um, else SECQUOIA_Z_STEP_UM."""
-    value = _positive_float(getattr(main_window, "z_step_um", None))
-    if value is not None:
-        return value
-    return _positive_float(os.environ.get(Z_STEP_ENV))
+    """Z step in µm from the loaded TATexp.xml, or None when it has none."""
+    return z_step_from_file(main_window)
 
 
 def pixel_size_um(main_window) -> float | None:
-    """XY pixel size in um: TATexp.xml, else SECQUOIA_PIXEL_SIZE_UM."""
+    """XY pixel size in µm from the loaded TATexp.xml, or None."""
     tat = getattr(getattr(main_window, "clt_parser", None), "tat", None)
-    value = _positive_float(getattr(tat, "um_per_px", None))
-    if value is not None:
-        return value
-    return _positive_float(os.environ.get(PIXEL_SIZE_ENV))
+    return _positive_float(getattr(tat, "um_per_px", None))
 
 
 def z_scale(main_window) -> float:
@@ -130,25 +136,22 @@ def z_scale(main_window) -> float:
         return step / pixel
     LOG.warning(
         "[3D] Z step or pixel size unknown: one Z plane counts as %s pixel "
-        "in 3D distances. Set %s (and %s if TATexp.xml is missing).",
+        "in 3D distances. Both come from TATexp.xml (MicrometerPerZStep, "
+        "MicrometerPerPixel).",
         DEFAULT_Z_SCALE,
-        Z_STEP_ENV,
-        PIXEL_SIZE_ENV,
     )
     return DEFAULT_Z_SCALE
 
 
 def missing_3d_units(main_window) -> list[str]:
-    """Environment variables to set before 3D data can be measured ([] for 2D)."""
+    """What must be set before 3D data can be measured ([] for 2D)."""
     if not is_3d(main_window):
         return []
     missing = []
     if z_step_um(main_window) is None:
-        missing.append(f"{Z_STEP_ENV} (Z step in um)")
+        missing.append("MicrometerPerZStep in TATexp.xml (Z step in µm)")
     if pixel_size_um(main_window) is None:
-        missing.append(
-            f"{PIXEL_SIZE_ENV} (pixel size in um, as TATexp.xml has none)"
-        )
+        missing.append("MicrometerPerPixel in TATexp.xml (pixel size in µm)")
     return missing
 
 
