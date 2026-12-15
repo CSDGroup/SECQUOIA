@@ -1,4 +1,8 @@
-"""Turning the outlier dialog's widgets into a saveable rules pack."""
+"""Turning the outlier dialog's widgets into a saveable rules pack.
+
+3D update (Module 7): the rules built from the window are marked with the type
+of the loaded dataset (``RulesPack.data``).
+"""
 
 from __future__ import annotations
 
@@ -6,6 +10,7 @@ import logging
 
 from SECQUOIA.config import Rule, SlidingWindow
 from SECQUOIA.core.outlier_detection import RulesPack, rule_is_active
+from SECQUOIA.core.outlier_detection.detection import dataset_type
 
 LOG = logging.getLogger(__name__)
 
@@ -105,4 +110,5 @@ def snapshot_outlier_ui_to_pack(main_window) -> RulesPack:
         rules=rules,
         sliding_windows=sliding,
         close_masks=close_masks,
+        data=dataset_type(main_window),
     )

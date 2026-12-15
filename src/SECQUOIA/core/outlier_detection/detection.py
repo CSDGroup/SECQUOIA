@@ -1,4 +1,9 @@
-"""Outlier detection rules, feature column resolution, and the threshold/sliding-window detection algorithms."""
+"""Outlier detection rules, feature column resolution, and the threshold/sliding-window detection algorithms.
+
+3D update (Module 7): ``RulesPack.data`` records whether the rules were made
+for 2D or 3D data (``dataset_type``), so the Load Rules tab can refuse a rules
+file of the other type.
+"""
 
 from __future__ import annotations
 
@@ -13,6 +18,7 @@ import numpy as np
 import pandas as pd
 
 from SECQUOIA.config import CloseMaskSettings, Rule, SlidingWindow
+from SECQUOIA.core import zstack
 from SECQUOIA.core.outlier_detection.close_masks import (
     CLOSE_MASK_FLAG,
     find_close_mask_cases,
@@ -27,6 +33,7 @@ __all__ = [
     "RulesPack",
     "_outlier_rules_dir",
     "compare_series_op",
+    "dataset_type",
     "load_outlier_rules_from_disk",
     "resolve_feature_columns",
     "run_outlier_pipeline",
@@ -48,6 +55,9 @@ class RulesPack:
     rules: list[Rule]
     sliding_windows: list[SlidingWindow]
     close_masks: CloseMaskSettings | None = None
+    # Dataset type ("2D" or "3D") the rules were saved from; None for files
+    # saved before Module 7.
+    data: str | None = None
 
     def to_dict(self) -> dict:
         """Return the rules pack as a JSON-serializable dictionary."""
@@ -65,6 +75,7 @@ class RulesPack:
             "close_masks": (
                 asdict(self.close_masks) if self.close_masks else None
             ),
+            "data": self.data,
         }
 
     @staticmethod
@@ -91,7 +102,13 @@ class RulesPack:
                 )
             ],
             close_masks=_close_mask_settings_from_dict(d.get("close_masks")),
+            data=d.get("data"),
         )
+
+
+def dataset_type(main_window) -> str:
+    """The type of the loaded dataset: "3D" with several Z planes, else "2D"."""
+    return "3D" if zstack.is_3d(main_window) else "2D"
 
 
 def _close_mask_settings_from_dict(raw) -> CloseMaskSettings | None:

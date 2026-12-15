@@ -1,4 +1,9 @@
-"""The Load Rules tab: pick a saved rules file and populate the other tabs."""
+"""The Load Rules tab: pick a saved rules file and populate the other tabs.
+
+3D update (Module 7): a rules file saved for the other dataset type (2D or 3D,
+``RulesPack.data``) is refused with a message, and nothing is loaded; a file of
+the same type, or saved before Module 7, loads as before.
+"""
 
 from __future__ import annotations
 
@@ -22,6 +27,7 @@ from SECQUOIA.core.outlier_detection import (
     _outlier_rules_dir,
     load_outlier_rules_from_disk,
 )
+from SECQUOIA.core.outlier_detection.detection import dataset_type
 from SECQUOIA.gui.common.ui_utils import make_tab_scaffold, make_tab_title
 
 LOG = logging.getLogger(__name__)
@@ -174,6 +180,20 @@ class LoadTab:
                     "[Rules] Could not load close-mask settings: %s", e
                 )
 
+    def _fits_this_dataset(self, payload: dict) -> bool:
+        """False, after a message, when the file was saved for the other dataset type (a file without a type always fits)."""
+        saved = payload.get("data")
+        current = dataset_type(self.main_window)
+        if saved is not None and saved != current:
+            QMessageBox.information(
+                self.win,
+                "Rules not loaded",
+                f"This rules file was saved for {saved} data and cannot be "
+                f"used with this {current} dataset. Nothing was loaded.",
+            )
+            return False
+        return True
+
     def _on_load_rules_returning_success(self) -> bool:
         """Load saved outlier rules and return whether loading succeeded."""
         main_window = self.main_window
@@ -202,6 +222,9 @@ class LoadTab:
                     "Load Failed",
                     "Could not read the selected rules file.",
                 )
+            return False
+
+        if not self._fits_this_dataset(payload):
             return False
 
         self._apply_loaded_rules(payload)
