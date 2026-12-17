@@ -1,4 +1,7 @@
-"""Brush/erase/lasso/pan drawing-mode controls and new mask-ID creation."""
+"""Brush/erase/lasso/pan drawing-mode controls and new mask-ID creation.
+
+3D update (Module 16): the right-click mask menu names the current keys.
+"""
 
 import contextlib
 import logging
@@ -25,6 +28,7 @@ from SECQUOIA.gui.common.ui_utils import (
     TOOLBAR_ICON_PX,
     dpi_icon_size,
 )
+from SECQUOIA.gui.main_window.shortcuts import load_user_keys, menu_text
 
 LOG = logging.getLogger(__name__)
 
@@ -244,11 +248,18 @@ class ViewerTools:
         def _open_mask_menu(btn, pos):
             """Open the mask context menu for showing all masks or creating a new mask ID."""
             menu = QMenu(btn)
-            act_show_all = menu.addAction("Show all masks (Ctrl+M)")
-            act_show_current = menu.addAction(
-                "Show current Tree-ID's mask (Ctrl+Shift+M)"
+            keys = getattr(self, "_shortcut_keys", None) or load_user_keys()
+            act_show_all = menu.addAction(
+                menu_text("Show all masks", "mask.show_all", keys)
             )
-            act_new_id = menu.addAction("Create a new mask ID (M)")
+            act_show_current = menu.addAction(
+                menu_text(
+                    "Show current Tree-ID's mask", "mask.show_current", keys
+                )
+            )
+            act_new_id = menu.addAction(
+                menu_text("Create a new mask ID", "mask.new", keys)
+            )
             act_show_all.triggered.connect(lambda *_: show_all_masks(self))
             act_show_current.triggered.connect(
                 lambda *_: show_current_mask(self)

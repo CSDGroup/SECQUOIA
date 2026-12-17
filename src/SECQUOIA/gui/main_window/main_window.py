@@ -3,6 +3,10 @@
 3D update (Module 13): the File menu has "Change Z step" after "Open a
 Project", enabled for 3D data with a known Z step only
 (``_update_z_step_action``); it calls ``loading_pipeline.change_z_step``.
+
+3D update (Module 16): menu texts and tooltips that name a key ask the
+shortcut table for the current key (``show_menu_key``, ``show_key_tooltip``); Help has "Keyboard shortcuts…"
+after "Hotkeys & Mouse", which opens the window that edits the keys.
 """
 
 import logging
@@ -75,6 +79,7 @@ from SECQUOIA.gui.main_window.labels_editing import LabelsEditing
 from SECQUOIA.gui.main_window.layer_visibility import LayerVisibility
 from SECQUOIA.gui.main_window.measurement_picking import MeasurementPicking
 from SECQUOIA.gui.main_window.mouse_bindings import MouseBindings
+from SECQUOIA.gui.main_window.shortcuts import show_key_tooltip, show_menu_key
 from SECQUOIA.gui.main_window.tracks_layer import TracksLayer
 from SECQUOIA.gui.main_window.viewer_contrast import ViewerContrast
 from SECQUOIA.gui.main_window.viewer_setup import ViewerSetup
@@ -224,9 +229,6 @@ class MainWindow(
             )  # dict[str, np.ndarray or memmap] per channel image stacks
             self.labels = []  # list of segmentation
             self.image_present = {}
-            self._brush_shortcuts = (
-                []
-            )  # List of QShortcut objects installed for Alt+Plus/Alt+Minus brush-size adjustments.
             self._time_link_registry = {}  # Registry of time sync callbacks
             self._cam_link_cbs = []  # List of camera sync callbacks
             self._viewer_minimized = [
@@ -489,28 +491,28 @@ class MainWindow(
 
         # Define Cell fate
         self.btn_healthy = QPushButton("Healthy")
-        self.btn_healthy.setToolTip(TOOLTIPSTEXT.HEALTHY)
+        show_key_tooltip(self, self.btn_healthy, TOOLTIPSTEXT.HEALTHY)
         self.btn_healthy.setFont(font2)
 
         self.btn_dead = QPushButton("Dead")
         self.btn_dead.setFont(font2)
-        self.btn_dead.setToolTip(TOOLTIPSTEXT.DEAD)
+        show_key_tooltip(self, self.btn_dead, TOOLTIPSTEXT.DEAD)
 
         self.btn_lost = QPushButton("Lost")
         self.btn_lost.setFont(font2)
-        self.btn_lost.setToolTip(TOOLTIPSTEXT.LOST)
+        show_key_tooltip(self, self.btn_lost, TOOLTIPSTEXT.LOST)
 
         self.btn_oof = QPushButton("Focus")
         self.btn_oof.setFont(font2)
-        self.btn_oof.setToolTip(TOOLTIPSTEXT.FOCUS)
+        show_key_tooltip(self, self.btn_oof, TOOLTIPSTEXT.FOCUS)
 
         self.btn_outlier = QPushButton("Outlier")
         self.btn_outlier.setFont(font2)
-        self.btn_outlier.setToolTip(TOOLTIPSTEXT.OUTLIER)
+        show_key_tooltip(self, self.btn_outlier, TOOLTIPSTEXT.OUTLIER)
 
         self.btn_lowsignal = QPushButton("Signal")
         self.btn_lowsignal.setFont(font2)
-        self.btn_lowsignal.setToolTip(TOOLTIPSTEXT.SIGNAL)
+        show_key_tooltip(self, self.btn_lowsignal, TOOLTIPSTEXT.SIGNAL)
 
         hbox = QHBoxLayout()
         hbox.setSpacing(4)
@@ -660,7 +662,7 @@ class MainWindow(
         # Create save button
         self.save_button = QPushButton()
         self.save_button.setIcon(qta.icon("fa5s.save", color="white"))
-        self.save_button.setToolTip(TOOLTIPSTEXT.SAVE)
+        show_key_tooltip(self, self.save_button, TOOLTIPSTEXT.SAVE)
         self.save_button.clicked.connect(self.on_save_clicked)
         left_layout.addWidget(top_bar)
         left_layout.addWidget(
@@ -762,11 +764,15 @@ class MainWindow(
 
         # File
         # Load data
-        Load_data_action = QAction("Start a new Project (Ctrl+N)", self)
+        Load_data_action = QAction("Start a new Project", self)
+        show_menu_key(
+            self, Load_data_action, "Start a new Project", "file.new"
+        )
         Load_data_action.triggered.connect(partial(load_data_window, self))
         file_menu.addAction(Load_data_action)
 
-        Open_data_action = QAction("Open a Project (Ctrl+O)", self)
+        Open_data_action = QAction("Open a Project", self)
+        show_menu_key(self, Open_data_action, "Open a Project", "file.open")
         Open_data_action.triggered.connect(
             partial(open_load_previous_project_gui, self)
         )
@@ -778,44 +784,61 @@ class MainWindow(
         file_menu.addAction(self.action_z_step)
         file_menu.aboutToShow.connect(self._update_z_step_action)
 
-        cytometric_analysis = QAction("Cytometric Analysis (Ctrl+F)", self)
+        cytometric_analysis = QAction("Cytometric Analysis", self)
+        show_menu_key(
+            self,
+            cytometric_analysis,
+            "Cytometric Analysis",
+            "analysis.cytometric",
+        )
         cytometric_analysis.triggered.connect(self.open_cytometric_analysis)
         file_menu.addAction(cytometric_analysis)
 
-        tTt_action = QAction("tTt Data Format Transformer (Ctrl+T)", self)
+        tTt_action = QAction("tTt Data Format Transformer", self)
+        show_menu_key(
+            self, tTt_action, "tTt Data Format Transformer", "tools.ttt"
+        )
         tTt_action.setToolTip(TOOLTIPSTEXT.MENUBAR_tTt)
         tTt_action.triggered.connect(self.open_ttt_dataformat_transformer)
         file_menu.addAction(tTt_action)
 
-        Save_data_action = QAction("Save data (Ctrl+S)", self)
+        Save_data_action = QAction("Save data", self)
+        show_menu_key(self, Save_data_action, "Save data", "file.save")
         Save_data_action.triggered.connect(self.on_save_clicked)
         file_menu.addAction(Save_data_action)
         self._setup_autosave(file_menu)
 
         # Exit
-        exit_action = QAction("Exit (Esc)", self)
+        exit_action = QAction("Exit", self)
+        show_menu_key(self, exit_action, "Exit", "file.exit")
         exit_action.triggered.connect(self.close)
         file_menu.addAction(exit_action)
 
         # Load Positions
-        previous_position_action = QAction(
-            "Previous Position (Ctrl+Shift+Left)", self
+        previous_position_action = QAction("Previous Position", self)
+        show_menu_key(
+            self,
+            previous_position_action,
+            "Previous Position",
+            "position.previous",
         )
         previous_position_action.triggered.connect(
             partial(load_position, self, "previous")
         )
         position_menu.addAction(previous_position_action)
 
-        next_position_action = QAction(
-            "Next Position (Ctrl+Shift+Right)", self
+        next_position_action = QAction("Next Position", self)
+        show_menu_key(
+            self, next_position_action, "Next Position", "position.next"
         )
         next_position_action.triggered.connect(
             partial(load_position, self, "next")
         )
         position_menu.addAction(next_position_action)
 
-        select_position_action = QAction(
-            "Select Position (Ctrl+Shift+O)", self
+        select_position_action = QAction("Select Position", self)
+        show_menu_key(
+            self, select_position_action, "Select Position", "position.select"
         )
         select_position_action.triggered.connect(
             partial(open_position_window, self)
@@ -829,7 +852,13 @@ class MainWindow(
         self.show_time_marker = True
 
         self.action_show_time_marker = QAction(
-            "Show Time Marker (Ctrl+Shift+T)", self, checkable=True
+            "Show Time Marker", self, checkable=True
+        )
+        show_menu_key(
+            self,
+            self.action_show_time_marker,
+            "Show Time Marker",
+            "view.time_marker",
         )
         self.action_show_time_marker.setChecked(True)
         self.action_show_time_marker.setStatusTip(
@@ -848,7 +877,10 @@ class MainWindow(
 
         # Tracking bar
         self.action_tracking_bar = QAction(
-            "Tracking bar (Ctrl+Shift+B)", self, checkable=True
+            "Tracking bar", self, checkable=True
+        )
+        show_menu_key(
+            self, self.action_tracking_bar, "Tracking bar", "view.tracking_bar"
         )
         self.action_tracking_bar.setChecked(False)
         self.action_tracking_bar.toggled.connect(self._toggle_tracking)
@@ -856,7 +888,10 @@ class MainWindow(
 
         # Show Tracks
         self.action_tracks_visible = QAction(
-            "Show Tracks (Ctrl+Shift+K)", self, checkable=True
+            "Show Tracks", self, checkable=True
+        )
+        show_menu_key(
+            self, self.action_tracks_visible, "Show Tracks", "view.tracks"
         )
         self.action_tracks_visible.setChecked(False)
         cfg = getattr(self, "tracks_cfg", None) or TracksViewConfig()
@@ -866,9 +901,8 @@ class MainWindow(
         tracking_menu.addAction(self.action_tracks_visible)
 
         # Show IDs
-        self.action_tracks_ids = QAction(
-            "Show IDs (Ctrl+Shift+I)", self, checkable=True
-        )
+        self.action_tracks_ids = QAction("Show IDs", self, checkable=True)
+        show_menu_key(self, self.action_tracks_ids, "Show IDs", "view.ids")
         self.action_tracks_ids.setChecked(bool(cfg.show_track_ids))
         self.action_tracks_ids.toggled.connect(self.on_toggle_tracks_ids)
         tracking_menu.addAction(self.action_tracks_ids)
@@ -876,15 +910,25 @@ class MainWindow(
         # Dynamics plot submenu
         dynamics_plots_menu = QMenu("Dynamics plots", self)
         view_menu.addMenu(dynamics_plots_menu)
-        self.action_add_dynamics_plot = QAction(
-            "Add Dynamics plot (Ctrl+Shift+=)", self
+        self.action_add_dynamics_plot = QAction("Add Dynamics plot", self)
+        show_menu_key(
+            self,
+            self.action_add_dynamics_plot,
+            "Add Dynamics plot",
+            "view.add_plot",
         )
         self.action_add_dynamics_plot.triggered.connect(
             self.add_dynamics_plot_row
         )
         dynamics_plots_menu.addAction(self.action_add_dynamics_plot)
         self.action_remove_dynamics_plot = QAction(
-            "Remove Dynamics plot (Ctrl+Shift+-)", self
+            "Remove Dynamics plot", self
+        )
+        show_menu_key(
+            self,
+            self.action_remove_dynamics_plot,
+            "Remove Dynamics plot",
+            "view.remove_plot",
         )
         self.action_remove_dynamics_plot.triggered.connect(
             self.remove_dynamics_plot_row
@@ -893,21 +937,36 @@ class MainWindow(
         self._sync_dynamics_plot_actions(busy=False)
 
         # Plot parameters
-        plot_params_action = QAction("Plot parameters (Ctrl+Shift+D)", self)
+        plot_params_action = QAction("Plot parameters", self)
+        show_menu_key(
+            self, plot_params_action, "Plot parameters", "view.plot_params"
+        )
         plot_params_action.triggered.connect(
             lambda: open_plot_params_dialog(self)
         )
         view_menu.addAction(plot_params_action)
 
         # Lineage / Heat Tree Appearance
-        plot_params_action = QAction("Lineage parameters (Ctrl+Shift+L)", self)
+        plot_params_action = QAction("Lineage parameters", self)
+        show_menu_key(
+            self,
+            plot_params_action,
+            "Lineage parameters",
+            "view.lineage_params",
+        )
         plot_params_action.triggered.connect(
             lambda: open_lineage_style_dialog(self)
         )
         view_menu.addAction(plot_params_action)
 
         # Cell inspector
-        cell_inspector_action = QAction("Cell Inspector (Ctrl+I)", self)
+        cell_inspector_action = QAction("Cell Inspector", self)
+        show_menu_key(
+            self,
+            cell_inspector_action,
+            "Cell Inspector",
+            "view.cell_inspector",
+        )
         cell_inspector_action.triggered.connect(
             partial(open_cell_inspector, self)
         )
@@ -915,7 +974,13 @@ class MainWindow(
 
         # Channel / Mask manager
         channel_mask_manager_action = QAction(
-            "Channel/Segmentation manager (Ctrl+Shift+C)", self
+            "Channel/Segmentation manager", self
+        )
+        show_menu_key(
+            self,
+            channel_mask_manager_action,
+            "Channel/Segmentation manager",
+            "view.channel_manager",
         )
         channel_mask_manager_action.triggered.connect(
             partial(open_channel_mask_manager, self)
@@ -923,21 +988,37 @@ class MainWindow(
         view_menu.addAction(channel_mask_manager_action)
 
         # Outlier menu
-        Outlier_action = QAction("Outlier Detection (Ctrl+H)", self)
+        Outlier_action = QAction("Outlier Detection", self)
+        show_menu_key(
+            self,
+            Outlier_action,
+            "Outlier Detection",
+            "analysis.outlier_window",
+        )
         Outlier_action.triggered.connect(
             partial(open_outlier_detection_window, self)
         )
         Outlier_menu.addAction(Outlier_action)
 
-        Next_Outlier_action = QAction("Jump to next Outlier (Ctrl+Down)", self)
+        Next_Outlier_action = QAction("Jump to next Outlier", self)
+        show_menu_key(
+            self,
+            Next_Outlier_action,
+            "Jump to next Outlier",
+            "outlier.next_id",
+        )
         Next_Outlier_action.setToolTip(TOOLTIPSTEXT.OUT_NEXT)
         Next_Outlier_action.triggered.connect(
             partial(change_outlier, self, "next")
         )
         Outlier_menu.addAction(Next_Outlier_action)
 
-        Previous_Outlier_action = QAction(
-            "Jump to previous Outlier (Ctrl+Up)", self
+        Previous_Outlier_action = QAction("Jump to previous Outlier", self)
+        show_menu_key(
+            self,
+            Previous_Outlier_action,
+            "Jump to previous Outlier",
+            "outlier.previous_id",
         )
         Previous_Outlier_action.setToolTip(TOOLTIPSTEXT.OUT_PREVIOUS)
         Previous_Outlier_action.triggered.connect(
@@ -946,30 +1027,54 @@ class MainWindow(
         Outlier_menu.addAction(Previous_Outlier_action)
 
         Mark_Close_Mask_action = QAction(
-            "Mark outlier or close mask as reviewed, jump to next (C)", self
+            "Mark outlier or close mask as reviewed, jump to next", self
         )
-        Mark_Close_Mask_action.setToolTip(TOOLTIPSTEXT.CLOSE_CHECK)
+        show_menu_key(
+            self,
+            Mark_Close_Mask_action,
+            "Mark outlier or close mask as reviewed, jump to next",
+            "outlier.review",
+        )
+        show_key_tooltip(
+            self, Mark_Close_Mask_action, TOOLTIPSTEXT.CLOSE_CHECK
+        )
         Mark_Close_Mask_action.triggered.connect(
             partial(review_current_point, self)
         )
         Outlier_menu.addAction(Mark_Close_Mask_action)
 
-        Current_Params_action = QAction(
-            "Current Parameters (Ctrl+Shift+H)", self
+        Current_Params_action = QAction("Current Parameters", self)
+        show_menu_key(
+            self,
+            Current_Params_action,
+            "Current Parameters",
+            "outlier.parameters",
         )
         Current_Params_action.triggered.connect(
             partial(show_current_outlier_parameters, self)
         )
         Outlier_menu.addAction(Current_Params_action)
 
-        Reset_Outlier = QAction("Reset Outliers && Close Masks (Ctrl+R)", self)
+        Reset_Outlier = QAction("Reset Outliers && Close Masks", self)
+        show_menu_key(
+            self,
+            Reset_Outlier,
+            "Reset Outliers && Close Masks",
+            "outlier.reset",
+        )
         Reset_Outlier.setToolTip(TOOLTIPSTEXT.OUT_RESET)
         Reset_Outlier.triggered.connect(partial(reset_outlier_state, self))
         Outlier_menu.addAction(Reset_Outlier)
         Outlier_menu.setToolTipsVisible(True)
 
         Export_GIFs_Image_action = QAction(
-            "Export Single Images or Movies (Ctrl+E)", self
+            "Export Single Images or Movies", self
+        )
+        show_menu_key(
+            self,
+            Export_GIFs_Image_action,
+            "Export Single Images or Movies",
+            "export.images",
         )
         Export_GIFs_Image_action.triggered.connect(
             self.open_image_movie_exporter
@@ -983,9 +1088,25 @@ class MainWindow(
             lambda: webbrowser.open(LINKS.GITHUB_HELP)
         )
 
-        hotkeys_overview = QAction("Hotkeys & Mouse (F1)", self)
+        hotkeys_overview = QAction("Hotkeys & Mouse", self)
+        show_menu_key(
+            self, hotkeys_overview, "Hotkeys & Mouse", "help.hotkeys"
+        )
         help_menu.addAction(hotkeys_overview)
         hotkeys_overview.triggered.connect(self.show_help_popup)
+
+        shortcuts_action = QAction("Keyboard shortcuts…", self)
+        help_menu.addAction(shortcuts_action)
+
+        def open_shortcuts_window(*_):
+            # Imported here: the dialog imports the main_window package.
+            from SECQUOIA.gui.dialogs.shortcuts_dialog import (
+                open_shortcuts_dialog,
+            )
+
+            open_shortcuts_dialog(self)
+
+        shortcuts_action.triggered.connect(open_shortcuts_window)
 
         self.setContentsMargins(0, 0, 0, 0)
         for L in (

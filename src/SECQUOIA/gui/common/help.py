@@ -3,9 +3,16 @@
 3D update (Module 8): the Position Navigation help lists the plane keys,
 Ctrl+Shift+Up / PageUp (next plane) and Ctrl+Shift+Down / PageDown (previous
 plane), used on 3D data.
+
+3D update (Module 16): the key column of the hotkey tables and the keys named
+in the workflows come from the shortcut table (rows name an action as
+"action:<id>"), so the help shows the keys in use. New rows for actions the
+help did not list: Exit SECQUOIA, channel jumps, Clear highlight paints, Mark
+Outlier and the tTt Data Format Transformer.
 """
 
 import textwrap
+from collections.abc import Mapping, Sequence
 from html import escape
 
 import markdown as md
@@ -68,51 +75,90 @@ class HelpDocs:
             "Project Management",
             "",
             [
-                (None, ("Ctrl+N",), "Start a new project"),
-                (None, ("Ctrl+O",), "Open a previous project"),
-                ("icon:save", ("Ctrl+S",), "Save all data"),
+                (None, ("action:file.new",), "Start a new project"),
+                (None, ("action:file.open",), "Open a previous project"),
+                ("icon:save", ("action:file.save",), "Save all data"),
+                (None, ("action:file.exit",), "Exit SECQUOIA"),
             ],
         ),
         (
             "View Menu Shortcuts",
             "",
             [
-                (None, ("Ctrl+I",), "Open the Cell Inspector"),
-                (None, ("Ctrl+Shift+L",), "Open Lineage Tree parameters"),
-                (None, ("Ctrl+Shift+C",), "Open Channels & Masks manager"),
-                (None, ("Ctrl+Shift+D",), "Open Plot parameters"),
-                (None, ("Ctrl+Shift+=",), "Add new Dynamics plot"),
-                (None, ("Ctrl+Shift+-",), "Remove Dynamics plot"),
-                (None, ("Ctrl+Shift+T",), "Toggle Show Time Marker"),
-                (None, ("Ctrl+Shift+K",), "Toggle Show Tracks"),
-                (None, ("Ctrl+Shift+I",), "Toggle Show IDs"),
-                (None, ("Ctrl+Shift+B",), "Toggle Tracking bar"),
+                (
+                    None,
+                    ("action:view.cell_inspector",),
+                    "Open the Cell Inspector",
+                ),
+                (
+                    None,
+                    ("action:view.lineage_params",),
+                    "Open Lineage Tree parameters",
+                ),
+                (
+                    None,
+                    ("action:view.channel_manager",),
+                    "Open Channels & Masks manager",
+                ),
+                (None, ("action:view.plot_params",), "Open Plot parameters"),
+                (None, ("action:view.add_plot",), "Add new Dynamics plot"),
+                (None, ("action:view.remove_plot",), "Remove Dynamics plot"),
+                (
+                    None,
+                    ("action:view.time_marker",),
+                    "Toggle Show Time Marker",
+                ),
+                (None, ("action:view.tracks",), "Toggle Show Tracks"),
+                (None, ("action:view.ids",), "Toggle Show IDs"),
+                (None, ("action:view.tracking_bar",), "Toggle Tracking bar"),
             ],
         ),
         (
             "Position Navigation",
             "",
             [
-                (None, ("Ctrl+Shift+Left",), "Previous position"),
-                (None, ("Ctrl+Shift+Right",), "Next position"),
-                (None, ("Ctrl+Shift+Up", "PageUp"), "Next plane (3D)"),
-                (None, ("Ctrl+Shift+Down", "PageDown"), "Previous plane (3D)"),
-                (None, ("Ctrl+Shift+O",), "Open Select Position window"),
+                (None, ("action:position.previous",), "Previous position"),
+                (None, ("action:position.next",), "Next position"),
+                (
+                    None,
+                    ("action:plane.next", "action:plane.next_viewer"),
+                    "Next plane (3D)",
+                ),
+                (
+                    None,
+                    ("action:plane.previous", "action:plane.previous_viewer"),
+                    "Previous plane (3D)",
+                ),
+                (
+                    None,
+                    ("action:position.select",),
+                    "Open Select Position window",
+                ),
             ],
         ),
         (
             "Tree-IDs & Time Points Navigation",
             "",
             [
-                (None, ("Down Arrow",), "Next Tree-ID"),
-                (None, ("Up Arrow",), "Previous Tree-ID"),
-                (None, ("Right Arrow",), "Next time point"),
-                (None, ("Left Arrow",), "Previous time point"),
+                (None, ("action:cell.next",), "Next Tree-ID"),
+                (None, ("action:cell.previous",), "Previous Tree-ID"),
+                (None, ("action:time.next",), "Next time point"),
+                (None, ("action:time.previous",), "Previous time point"),
                 (
                     None,
-                    ("0",),
+                    ("action:cell.check",),
                     "Mark current Tree-ID as checked and jump to the next one",
                 ),
+                (None, ("action:channel.jump_0",), "Jump to channel w00"),
+                (None, ("action:channel.jump_1",), "Jump to channel w01"),
+                (None, ("action:channel.jump_2",), "Jump to channel w02"),
+                (None, ("action:channel.jump_3",), "Jump to channel w03"),
+                (None, ("action:channel.jump_4",), "Jump to channel w04"),
+                (None, ("action:channel.jump_5",), "Jump to channel w05"),
+                (None, ("action:channel.jump_6",), "Jump to channel w06"),
+                (None, ("action:channel.jump_7",), "Jump to channel w07"),
+                (None, ("action:channel.jump_8",), "Jump to channel w08"),
+                (None, ("action:channel.jump_9",), "Jump to channel w09"),
             ],
         ),
         (
@@ -136,7 +182,7 @@ class HelpDocs:
                     ("Right-click",),
                     "Context menu (axes, time display, export)",
                 ),
-                (None, ("Ctrl+Q",), "Reset zoom"),
+                (None, ("action:lineage.reset_zoom",), "Reset zoom"),
                 (
                     "icon:arith",
                     (),
@@ -161,7 +207,7 @@ class HelpDocs:
                 (None, ("Shift+Left-click",), "Move entire tree (pan)"),
                 (
                     "icon:highlighter",
-                    ("Ctrl+P",),
+                    ("action:lineage.highlight_mode",),
                     "Activate painting/highlighting mode",
                 ),
                 (
@@ -169,39 +215,68 @@ class HelpDocs:
                     ("Ctrl+Left-click",),
                     "In paint mode: paint/unpaint track",
                 ),
-                (None, ("Ctrl+Shift+P",), "Change highlight colors"),
-                ("icon:sitemap", ("Ctrl+A",), "Highlight entire tree"),
-                ("icon:undo", ("Ctrl+Shift+A",), "Clear all highlights"),
+                (
+                    None,
+                    ("action:lineage.highlight_color",),
+                    "Change highlight colors",
+                ),
+                (
+                    "icon:sitemap",
+                    ("action:lineage.highlight_all",),
+                    "Highlight entire tree",
+                ),
+                (
+                    "icon:undo",
+                    ("action:lineage.clear_highlights",),
+                    "Clear all highlights",
+                ),
                 (None, ("Drag rectangle",), "Zoom into region"),
-                (None, ("Ctrl+Q",), "Reset zoom (also the A button)"),
+                (
+                    None,
+                    ("action:lineage.reset_zoom",),
+                    "Reset zoom (also the A button)",
+                ),
+                (
+                    None,
+                    ("action:lineage.clear_paints",),
+                    "Clear highlight paints",
+                ),
             ],
         ),
         (
             "Mask Editing (Viewers)",
             "",
             [
-                ("icon:eraser", ("1",), "Eraser tool"),
-                ("icon:brush", ("2",), "Paint tool"),
-                ("icon:lasso", ("3",), "Lasso tool"),
-                (None, ("Space",), "Toggle between Eraser & Paint"),
-                ("icon:pan", ("6",), "Pan/Zoom tool"),
-                (None, ("Alt + +",), "Increase brush size"),
-                (None, ("Alt + -",), "Decrease brush size"),
+                ("icon:eraser", ("action:tool.erase",), "Eraser tool"),
+                ("icon:brush", ("action:tool.brush",), "Paint tool"),
+                ("icon:lasso", ("action:tool.lasso",), "Lasso tool"),
                 (
                     None,
-                    ("]",),
+                    ("action:tool.toggle",),
+                    "Toggle between Eraser & Paint",
+                ),
+                ("icon:pan", ("action:tool.pan",), "Pan/Zoom tool"),
+                (None, ("action:brush.bigger",), "Increase brush size"),
+                (None, ("action:brush.smaller",), "Decrease brush size"),
+                (
+                    None,
+                    ("action:mask.grow",),
                     "Grow the selected mask by 1 px (Paint, Erase, Lasso)",
                 ),
-                (None, ("[",), "Shrink the selected mask by 1 px"),
-                (None, ("Ctrl+M",), "Show all masks"),
                 (
                     None,
-                    ("Ctrl+Shift+M",),
+                    ("action:mask.shrink",),
+                    "Shrink the selected mask by 1 px",
+                ),
+                (None, ("action:mask.show_all",), "Show all masks"),
+                (
+                    None,
+                    ("action:mask.show_current",),
                     "Show only current track's mask (undo Show all masks)",
                 ),
-                (None, ("M",), "Create a new mask"),
-                (None, ("Ctrl+Z",), "Undo"),
-                (None, ("Ctrl+Y",), "Redo"),
+                (None, ("action:mask.new",), "Create a new mask"),
+                (None, ("action:mask.undo",), "Undo"),
+                (None, ("action:mask.redo",), "Redo"),
                 (None, ("Right-click",), "Assign mask to current Tree-ID"),
             ],
         ),
@@ -209,11 +284,20 @@ class HelpDocs:
             "Cell Fate Labeling",
             "",
             [
-                ("btn:Healthy", ("H",), "Mark Healthy"),
-                ("btn:Dead", ("D",), "Mark Dead"),
-                ("btn:Lost", ("L",), "Mark Lost during tracking"),
-                ("btn:Focus", ("F",), "Mark out of focus"),
-                ("btn:Signal", ("K",), "Mark low signal"),
+                ("btn:Healthy", ("action:fate.healthy",), "Mark Healthy"),
+                ("btn:Dead", ("action:fate.dead",), "Mark Dead"),
+                (
+                    "btn:Lost",
+                    ("action:fate.lost",),
+                    "Mark Lost during tracking",
+                ),
+                (
+                    "btn:Focus",
+                    ("action:fate.out_of_focus",),
+                    "Mark out of focus",
+                ),
+                ("btn:Signal", ("action:fate.low_signal",), "Mark low signal"),
+                ("btn:Outlier", ("action:fate.outlier",), "Mark Outlier"),
             ],
         ),
         (
@@ -221,7 +305,11 @@ class HelpDocs:
             "",
             [
                 ("btn:New ID", (), "Create new empty Tree-ID"),
-                ("btn:Division", (), "Record cell division"),
+                (
+                    "btn:Division",
+                    ("action:tracking.division",),
+                    "Record cell division",
+                ),
                 ("btn:Remove Division", (), "Delete division event"),
                 ("btn:Split Tree", (), "Split lineage at current time point"),
                 ("btn:Fuse Tree", (), "Merge two Tree-IDs"),
@@ -236,29 +324,37 @@ class HelpDocs:
             [
                 (
                     None,
-                    ("Ctrl+Arrow Down",),
+                    ("action:outlier.next_id",),
                     "Jump to next Tree-ID with outlier or close mask",
                 ),
                 (
                     None,
-                    ("Ctrl+Arrow Up",),
+                    ("action:outlier.previous_id",),
                     "Jump to previous Tree-ID with outlier or close mask",
                 ),
                 (
                     None,
-                    ("Ctrl+Arrow Right",),
+                    ("action:outlier.next_point",),
                     "Next outlier or close mask in current Tree-ID",
                 ),
                 (
                     None,
-                    ("Ctrl+Arrow Left",),
+                    ("action:outlier.previous_point",),
                     "Previous outlier or close mask in current Tree-ID",
                 ),
-                (None, ("Ctrl+Shift+H",), "Show current outlier parameters"),
-                (None, ("Ctrl+R",), "Reset all outliers and close-mask flags"),
                 (
                     None,
-                    ("C",),
+                    ("action:outlier.parameters",),
+                    "Show current outlier parameters",
+                ),
+                (
+                    None,
+                    ("action:outlier.reset",),
+                    "Reset all outliers and close-mask flags",
+                ),
+                (
+                    None,
+                    ("action:outlier.review",),
                     "Mark the flagged outlier or close mask as reviewed and jump to the next one",
                 ),
             ],
@@ -267,12 +363,25 @@ class HelpDocs:
             "Analysis and Export Tools",
             "",
             [
-                (None, ("Ctrl+H",), "Open Outlier Detection window"),
-                (None, ("Ctrl+F",), "Open Cytometric Analysis window"),
                 (
                     None,
-                    ("Ctrl+E",),
+                    ("action:analysis.outlier_window",),
+                    "Open Outlier Detection window",
+                ),
+                (
+                    None,
+                    ("action:analysis.cytometric",),
+                    "Open Cytometric Analysis window",
+                ),
+                (
+                    None,
+                    ("action:export.images",),
                     "Open Export Single Images or Movies window",
+                ),
+                (
+                    None,
+                    ("action:tools.ttt",),
+                    "Open the tTt Data Format Transformer",
                 ),
                 (
                     None,
@@ -290,7 +399,11 @@ class HelpDocs:
             "Help",
             "",
             [
-                (None, ("F1",), "Open this Hotkeys & Mouse window"),
+                (
+                    None,
+                    ("action:help.hotkeys",),
+                    "Open this Hotkeys & Mouse window",
+                ),
             ],
         ),
         (
@@ -302,13 +415,13 @@ class HelpDocs:
             [
                 (
                     None,
-                    ("X",),
+                    ("action:gt.accept",),
                     "Accept all open masks of the time point as assigned (Missed stays Missed) and jump to the next open time point",
                 ),
                 (None, ("Enter",), "In Notes: save the note only"),
                 (
                     None,
-                    ("Right-click", "Ctrl+Z", "Ctrl+Y"),
+                    ("Right-click", "action:mask.undo", "action:mask.redo"),
                     "Paint, erase, right-click, undo or redo to correct the label under the tracking point and record it",
                 ),
             ],
@@ -318,7 +431,7 @@ class HelpDocs:
     WORKFLOWS_MD = (
         "# **Common Workflows**\n\n"
         "## **Start New Analysis**\n"
-        "1. **Ctrl+N** → Create project\n"
+        "1. **{file.new}** → Create project\n"
         "2. Select experiment folder (tTt structure)\n"
         "3. Choose tracking format & segmentation\n"
         "4. Click Load\n"
@@ -326,17 +439,17 @@ class HelpDocs:
         "## **Curate Tracking**\n"
         "1. Select Tree-ID from left panel\n"
         "2. Review Dynamics Plots & Lineage Tree\n"
-        "3. Edit masks with Paint/Eraser/Lasso (tools 1, 2, 3)\n"
+        "3. Edit masks with Paint/Eraser/Lasso (tools {tool.erase}, {tool.brush}, {tool.lasso})\n"
         "4. Correct tracking via right-click or toolbar\n"
         "5. Mark cell fates (Healthy, Dead, Lost, OoF)\n"
-        "6. **Ctrl+S** to save\n"
+        "6. **{file.save}** to save\n"
         "\n"
         "## **Outlier Detection**\n"
-        "1. Ctrl+H → Open Outlier Detection\n"
+        "1. {analysis.outlier_window} → Open Outlier Detection\n"
         "2. Set threshold rules or sliding window\n"
         "3. Click Apply → Yellow stars mark outliers and Purple stars mark close masks\n"
-        "4. Use Ctrl+Arrow keys to navigate\n"
-        "5. Press C on a flagged point to mark it reviewed and jump to the next one\n"
+        "4. Use {outlier.next_id}, {outlier.previous_id}, {outlier.next_point} and {outlier.previous_point} to navigate\n"
+        "5. Press {outlier.review} on a flagged point to mark it reviewed and jump to the next one\n"
         "\n"
         "## **Export Images/Movies**\n"
         "1. Select Tree-ID(s), channels, masks\n"
@@ -345,14 +458,26 @@ class HelpDocs:
         "4. Click Export → Save as PNG/TIF/MP4/GIF\n"
         "\n"
         "## **Cytometric Analysis (without tracking)**\n"
-        "1. Ctrl+F → Open Cytometric Analysis\n"
+        "1. {analysis.cytometric} → Open Cytometric Analysis\n"
         "2. Select segmentation masks\n"
         "3. Optionally enable BaSiC background correction\n"
         "4. Click Run → CSV files generated per position\n"
     )
 
     @classmethod
-    def hotkeys_html(cls) -> str:
+    def hotkeys_html(
+        cls, keys: Mapping[str, Sequence[str]] | None = None
+    ) -> str:
+        """Return the help as HTML, showing `keys` (default: the user's keys)."""
+        # Imported here: importing the main_window package at load time would
+        # loop back into this module.
+        from SECQUOIA.gui.main_window.shortcuts import (
+            display_key,
+            fill_keys,
+            load_user_keys,
+        )
+
+        keys = keys or load_user_keys()
         parts = ["<h2>Hotkeys &amp; Mouse Interactions</h2>"]
         for title, note, rows in cls.HOTKEY_SECTIONS:
             parts.append(f'<h3 style="color:#ffb02e;">{escape(title)}</h3>')
@@ -366,16 +491,30 @@ class HelpDocs:
                 '<th width="190" align="left">Shortcut</th>'
                 '<th align="left">Action</th></tr>'
             )
-            for i, (visual, keys, action) in enumerate(rows):
+            for i, (visual, row_keys, action) in enumerate(rows):
+                shown = [
+                    k
+                    for entry in row_keys
+                    for k in (
+                        [
+                            display_key(key)
+                            for key in keys.get(
+                                entry.removeprefix("action:"), ()
+                            )
+                        ]
+                        if entry.startswith("action:")
+                        else [entry]
+                    )
+                ]
                 bg = "#2f2f2f" if i % 2 else "#2b2b2b"
                 parts.append(
                     f'<tr style="background-color:{bg};">'
                     f'<td align="center">{_visual_html(visual)}</td>'
-                    f'<td>{", ".join(_key_html(k) for k in keys)}</td>'
+                    f"<td>{', '.join(_key_html(k) for k in shown)}</td>"
                     f"<td>{escape(action)}</td></tr>"
                 )
             parts.append("</table>")
-        parts.append(md.markdown(cls.WORKFLOWS_MD))
+        parts.append(md.markdown(fill_keys(cls.WORKFLOWS_MD, keys)))
         return "".join(parts)
 
     @staticmethod

@@ -66,6 +66,36 @@ def _isolate_ttt_patterns(tmp_path_factory):
 
 
 @pytest.fixture(autouse=True, scope="session")
+def _isolate_qsettings(tmp_path_factory):
+    """Point every QSettings store to a temporary ini file, so tests never touch the user's settings.
+
+    ``QSettings("SECQUOIA", "SECQUOIA")`` always uses NativeFormat, which is the registry on
+    Windows and CFPreferences on macOS; ``setPath`` cannot move those. So the settings factory
+    is also replaced for the whole session by one that returns an IniFormat store in the temp folder.
+    """
+    from qtpy.QtCore import QSettings
+
+    folder = str(tmp_path_factory.mktemp("qsettings"))
+    for fmt in (QSettings.NativeFormat, QSettings.IniFormat):
+        QSettings.setPath(fmt, QSettings.UserScope, folder)
+    QSettings.setDefaultFormat(QSettings.IniFormat)
+
+    def _ini_settings():
+        return QSettings(
+            QSettings.IniFormat, QSettings.UserScope, "SECQUOIA", "SECQUOIA"
+        )
+
+    patch = pytest.MonkeyPatch()
+    patch.setattr(
+        "SECQUOIA.gui.loading.experiment_paths._settings", _ini_settings
+    )
+    try:
+        yield folder
+    finally:
+        patch.undo()
+
+
+@pytest.fixture(autouse=True, scope="session")
 def _stock_log_record_factory():
     """Log the way the application does, not the way napari's plugin does."""
     original = logging.getLogRecordFactory()

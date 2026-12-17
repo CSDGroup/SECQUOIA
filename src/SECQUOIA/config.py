@@ -1,4 +1,8 @@
-"""Configuration constants and shared settings dataclasses for SECQUOIA."""
+"""Configuration constants and shared settings dataclasses for SECQUOIA.
+
+3D update (Module 16): tooltips that name a key are templates filled with the
+current key.
+"""
 
 import sys
 from dataclasses import dataclass, field
@@ -217,21 +221,31 @@ class LINKS:
     )
 
 
+# A tooltip that names a key holds ``{<action id>}`` (for example
+# ``{file.save}``); ``shortcuts.fill_keys`` replaces it by the current key.
 @dataclass(frozen=True)
 class TOOLTIPSTEXT:
     """Centralized tooltip text used across the SECQUOIA GUI."""
 
     # Buttons
     SAVE: str = (
-        "Save data (Ctrl+S). Segmentation masks and CSV files will be exported."
+        "Save data ({file.save}). Segmentation masks and CSV files will be exported."
     )
-    HEALTHY: str = "Mark the cell at this time point as healthy. Hotkey: H"
-    DEAD: str = "Mark the cell at this time point as dead/apoptotic. Hotkey: D"
-    FOCUS: str = "Mark the cell at this time point as out of focus. Hotkey: F"
-    LOST: str = "Mark the cell at this time point as lost Hotkey: L."
-    OUTLIER: str = "Mark the cell at this time point as an outlier Hotkey: O."
+    HEALTHY: str = (
+        "Mark the cell at this time point as healthy. Hotkey: {fate.healthy}"
+    )
+    DEAD: str = (
+        "Mark the cell at this time point as dead/apoptotic. Hotkey: {fate.dead}"
+    )
+    FOCUS: str = (
+        "Mark the cell at this time point as out of focus. Hotkey: {fate.out_of_focus}"
+    )
+    LOST: str = "Mark the cell at this time point as lost Hotkey: {fate.lost}."
+    OUTLIER: str = (
+        "Mark the cell at this time point as an outlier Hotkey: {fate.outlier}."
+    )
     SIGNAL: str = (
-        "Mark the cell at this time point as having low signal. Hotkey: K"
+        "Mark the cell at this time point as having low signal. Hotkey: {fate.low_signal}"
     )
 
     # Update notice
@@ -251,15 +265,15 @@ class TOOLTIPSTEXT:
     AUTOSAVE_MINUTES: str = "Minutes between autosaves (1–120)."
     # Napari toolbar
     BTN_BRUSH: str = (
-        "Select a specific mask (not ALL) to enable the Brush tool (or press 2)."
+        "Select a specific mask (not ALL) to enable the Brush tool (or press {tool.brush})."
     )
     BTN_ERASE: str = (
-        "Select a specific mask (not ALL) to enable the Erase tool (or press 1)."
+        "Select a specific mask (not ALL) to enable the Erase tool (or press {tool.erase})."
     )
     BTN_LASSO: str = (
-        "Select a specific mask (not ALL) to enable the Lasso tool (or press 3). "
+        "Select a specific mask (not ALL) to enable the Lasso tool (or press {tool.lasso}). "
     )
-    BTN_PAN: str = "Pan/Zoom (always available) or press 6."
+    BTN_PAN: str = "Pan/Zoom (always available) or press {tool.pan}."
 
     # Loading window
     USER: str = "Enter user initials in tTt format."
@@ -418,7 +432,7 @@ class TOOLTIPSTEXT:
     )
     CLOSE_CHECK: str = (
         "Mark the flagged close-mask case or outlier on screen as reviewed "
-        "and jump to the next one (C)."
+        "and jump to the next one ({outlier.review})."
     )
     CLOSE_FIND: str = "Flag tracking points with a close second mask."
     CLOSE_RESET: str = (
@@ -484,13 +498,15 @@ class TOOLTIPSTEXT:
     )
     # Lineage / Heat Tree
     TREE: str = "Toggle between Lineage (T) and Heat Tree (H)."
-    E_BTN: str = "Redo selection (Ctrl+Shift+A)."
+    E_BTN: str = "Redo selection ({lineage.clear_highlights})."
     TREE_FEATURE: str = "Select the feature to plot in the heat tree."
     TREE_MASK: str = "Select the mask to plot in the heat tree."
     TREE_CH: str = "Select the channel to plot in the heat tree."
-    HIGHLIGHT_ALL: str = "Highlight all tracks in the lineage tree (Ctrl+A)."
+    HIGHLIGHT_ALL: str = (
+        "Highlight all tracks in the lineage tree ({lineage.highlight_all})."
+    )
     PAINT_LINEAGE: str = (
-        "Activate Highlight mode (Ctrl+P). Ctrl+click branches to paint with the active color. Change color in menu or Ctrl+Shift+P."
+        "Activate Highlight mode ({lineage.highlight_mode}). Ctrl+click branches to paint with the active color. Change color in menu or {lineage.highlight_color}."
     )
 
     PLACEHOLDERTEXT: str = "Type to search…"
@@ -523,7 +539,7 @@ class TOOLTIPSTEXT:
     # Tracking bar
     NEW_ID: str = "Assign a new unique Tree-ID to the currently selected cell."
     DIVISION: str = (
-        "Mark the selected cell as dividing at the current time point (Ctrl+D)."
+        "Mark the selected cell as dividing at the current time point ({tracking.division})."
     )
     REMOVE_DIVISION: str = (
         "Remove an existing division event from the selected cell."

@@ -1,4 +1,7 @@
-"""The dynamics plot lineage subpanel: top bar, highlight picker, and collapse/expand."""
+"""The dynamics plot lineage subpanel: top bar, highlight picker, and collapse/expand.
+
+3D update (Module 16): the highlight buttons' tooltips name the current key.
+"""
 
 import contextlib
 
@@ -30,6 +33,7 @@ from SECQUOIA.gui.lineage_tree.lineage_selection import (
     _select_all_tracks,
 )
 from SECQUOIA.gui.lineage_tree.lineage_tree import lineage_tree
+from SECQUOIA.gui.main_window.shortcuts import show_key_tooltip
 from SECQUOIA.utils.helpers import clear_highlight_paints
 
 
@@ -56,7 +60,7 @@ class DynamicsPlotLineagePanel:
         btn_hl.setCursor(Qt.PointingHandCursor)
         btn_hl.setIcon(qta.icon("fa5s.highlighter", color="white"))
         btn_hl.setIconSize(dpi_icon_size(btn_hl, TOOLBAR_ICON_PX))
-        btn_hl.setToolTip(TOOLTIPSTEXT.PAINT_LINEAGE)
+        show_key_tooltip(self, btn_hl, TOOLTIPSTEXT.PAINT_LINEAGE)
 
         def _apply_hl_btn_style(checked: bool) -> None:
             """Apply the active or inactive visual style to the lineage highlight button."""
@@ -168,7 +172,7 @@ class DynamicsPlotLineagePanel:
         btn_all = QToolButton()
         btn_all.setIcon(qta.icon("fa5s.sitemap", color="white"))
         btn_all.setIconSize(dpi_icon_size(btn_all, TOOLBAR_ICON_PX))
-        btn_all.setToolTip(TOOLTIPSTEXT.HIGHLIGHT_ALL)
+        show_key_tooltip(self, btn_all, TOOLTIPSTEXT.HIGHLIGHT_ALL)
         btn_all.setAutoRaise(True)
         btn_all.setCursor(Qt.PointingHandCursor)
         btn_all.clicked.connect(lambda: _select_all_tracks(self))
@@ -176,7 +180,7 @@ class DynamicsPlotLineagePanel:
         btn_e = QToolButton()
         btn_e.setIcon(qta.icon("fa5s.undo", color="white"))
         btn_e.setIconSize(dpi_icon_size(btn_e, TOOLBAR_ICON_PX))
-        btn_e.setToolTip(TOOLTIPSTEXT.E_BTN)
+        show_key_tooltip(self, btn_e, TOOLTIPSTEXT.E_BTN)
         btn_e.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
         btn_e.setAutoRaise(True)
         btn_e.clicked.connect(lambda: _clear_track_selection(self))

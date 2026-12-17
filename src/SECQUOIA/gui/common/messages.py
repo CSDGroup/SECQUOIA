@@ -2,6 +2,8 @@
 
 These live in their own module so that dialogs can warn the user without
 importing each other.
+
+3D update (Module 16): the folder warning names the current new-project key.
 """
 
 from __future__ import annotations
@@ -60,13 +62,18 @@ def apply_dialog_platform_style(dlg: QMessageBox) -> None:
 
 def show_folder_warning(parent: QWidget | None = None) -> None:
     """Warn that no tracking data and experiment folder are loaded yet."""
+    # Imported here: shortcuts reaches this module through experiment_paths.
+    from SECQUOIA.gui.main_window.shortcuts import load_user_keys, menu_text
+
     msg = QMessageBox(parent)
     msg.setIcon(QMessageBox.Warning)
     msg.setWindowTitle("Folder Selection Error")
     msg.setText(
         "Please first load tracking data and select a experiment folder."
     )
-    msg.setInformativeText("Go to File → Start a new Project (Ctrl+N).")
+    msg.setInformativeText(
+        f"Go to File → {menu_text('Start a new Project', 'file.new', load_user_keys())}."
+    )
     msg.setStandardButtons(QMessageBox.Ok)
 
     msg.setSizeGripEnabled(True)

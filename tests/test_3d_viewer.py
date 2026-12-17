@@ -283,10 +283,14 @@ def test_help_lists_the_plane_keys():
     rows = {t: r for t, _, r in HelpDocs.HOTKEY_SECTIONS}[
         "Position Navigation"
     ]
-    assert (None, ("Ctrl+Shift+Up", "PageUp"), "Next plane (3D)") in rows
     assert (
         None,
-        ("Ctrl+Shift+Down", "PageDown"),
+        ("action:plane.next", "action:plane.next_viewer"),
+        "Next plane (3D)",
+    ) in rows
+    assert (
+        None,
+        ("action:plane.previous", "action:plane.previous_viewer"),
         "Previous plane (3D)",
     ) in rows
 
@@ -294,8 +298,8 @@ def test_help_lists_the_plane_keys():
 def test_help_renders_the_two_plane_keys_in_one_cell():
     """The help HTML shows both keys of a plane row, separated by a comma."""
     html = HelpDocs.hotkeys_html()
-    assert "<b>Ctrl+Shift+Up</b>, <b>PageUp</b>" in html
-    assert "<b>Ctrl+Shift+Down</b>, <b>PageDown</b>" in html
+    assert "<b>Ctrl+Shift+Up</b>, <b>PgUp</b>" in html
+    assert "<b>Ctrl+Shift+Down</b>, <b>PgDown</b>" in html
 
 
 # ---------------------------------------------------------------------------

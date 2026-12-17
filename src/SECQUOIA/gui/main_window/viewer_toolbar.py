@@ -1,4 +1,7 @@
-"""Channel/mask dropdowns and assembly of each viewer's header toolbar."""
+"""Channel/mask dropdowns and assembly of each viewer's header toolbar.
+
+3D update (Module 16): the four tool-button tooltips name the current key.
+"""
 
 import contextlib
 import functools
@@ -22,6 +25,7 @@ from SECQUOIA.gui.common.ui_utils import (
     dpi_icon_size,
     use_fusion_widget_style,
 )
+from SECQUOIA.gui.main_window.shortcuts import show_key_tooltip
 
 LOG = logging.getLogger(__name__)
 
@@ -338,10 +342,10 @@ class ViewerToolbar:
         hbox.addSpacing(1)
         hbox.addWidget(eye_btn)
 
-        tool_strip._btn_brush.setToolTip(TOOLTIPSTEXT.BTN_BRUSH)
-        tool_strip._btn_erase.setToolTip(TOOLTIPSTEXT.BTN_ERASE)
-        tool_strip._btn_lasso.setToolTip(TOOLTIPSTEXT.BTN_LASSO)
-        tool_strip._btn_pan.setToolTip(TOOLTIPSTEXT.BTN_PAN)
+        show_key_tooltip(self, tool_strip._btn_brush, TOOLTIPSTEXT.BTN_BRUSH)
+        show_key_tooltip(self, tool_strip._btn_erase, TOOLTIPSTEXT.BTN_ERASE)
+        show_key_tooltip(self, tool_strip._btn_lasso, TOOLTIPSTEXT.BTN_LASSO)
+        show_key_tooltip(self, tool_strip._btn_pan, TOOLTIPSTEXT.BTN_PAN)
 
         self._apply_default_row_selection(
             row_idx,

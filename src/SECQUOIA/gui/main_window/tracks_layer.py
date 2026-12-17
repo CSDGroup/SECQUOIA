@@ -10,6 +10,8 @@ of the wrong size is replaced. With 2D data nothing changes. napari's Tracks
 layer draws track lines on every plane in 2D display (it ignores the
 non-displayed z), while the track ID labels sit in their own plane; in the 3D
 view (Ctrl+Y) tracks are at their true place.
+
+3D update (Module 16): the division button's tooltip names the current key.
 """
 
 import contextlib
@@ -32,6 +34,7 @@ from SECQUOIA.core.tracking import (
     # on_undo_tracking_clicked, # TODO: tracking undo/redo hidden until further testing
 )
 from SECQUOIA.gui.dialogs.track_fuse_dialog import open_track_fuse_window
+from SECQUOIA.gui.main_window.shortcuts import fill_keys, load_user_keys
 
 
 class TracksLayer:
@@ -127,7 +130,12 @@ class TracksLayer:
         # btn_redo_track.clicked.connect(partial(on_redo_tracking_clicked, self))
 
         btn_new_id.setToolTip(TOOLTIPSTEXT.NEW_ID)
-        btn_div.setToolTip(TOOLTIPSTEXT.DIVISION)
+        btn_div.setToolTip(
+            fill_keys(
+                TOOLTIPSTEXT.DIVISION,
+                getattr(self, "_shortcut_keys", None) or load_user_keys(),
+            )
+        )
         btn_remove.setToolTip(TOOLTIPSTEXT.REMOVE_DIVISION)
         btn_split.setToolTip(TOOLTIPSTEXT.SPLIT_TREE)
         btn_fuse.setToolTip(TOOLTIPSTEXT.FUSE_TREE)
@@ -177,12 +185,15 @@ class TracksLayer:
             "via Tracking bar → New ID."
         )
         tooltips = getattr(self, "_tracking_edit_button_tooltips", {})
+        keys = getattr(self, "_shortcut_keys", None) or load_user_keys()
 
         for btn in buttons:
             with contextlib.suppress(RuntimeError, AttributeError, TypeError):
                 btn.setEnabled(has_idents)
                 btn.setToolTip(
-                    tooltips.get(btn, "") if has_idents else disabled_tip
+                    fill_keys(tooltips.get(btn, ""), keys)
+                    if has_idents
+                    else disabled_tip
                 )
 
     def _foreach_tracks_layer(self):
