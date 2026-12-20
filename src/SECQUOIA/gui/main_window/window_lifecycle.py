@@ -139,6 +139,14 @@ class WindowLifecycle:
                         break
         self._lineage_time_line = None
 
+    def _update_reload_tracking_text(self) -> None:
+        """Name the current position in the reload tracking menu entry."""
+        pos = getattr(self, "current_position_number", None)
+        where = f"p{int(pos):04d}" if pos is not None else "this position"
+        self.action_reload_tracking.setText(
+            f"Reload tracking for {where} (Ctrl+Shift+U)"
+        )
+
     def on_toggle_time_marker(self, checked: bool) -> None:
         """Menu toggle handler: show/hide the time marker everywhere."""
         self.show_time_marker = bool(checked)

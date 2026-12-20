@@ -8,6 +8,7 @@ import logging
 import os
 import re
 
+import pandas as pd
 import qtawesome as qta
 from qtpy.QtCore import Qt, QTimer
 from qtpy.QtGui import (
@@ -49,10 +50,18 @@ from SECQUOIA.core.outlier_detection.close_masks import (
     unique_review_ids,
 )
 from SECQUOIA.core.project_state import save_track_df
+from SECQUOIA.core.quantification import quantify
 from SECQUOIA.core.segmentation.mask_io import save_masks_incremental
 from SECQUOIA.core.segmentation.mask_selection import ensure_current_df_subset
 from SECQUOIA.core.tracking.clt_io import CLTParser
-from SECQUOIA.core.tracking.track_data import update_track_df
+from SECQUOIA.core.tracking.history import _tracking_history_stacks
+from SECQUOIA.core.tracking.track_data import (
+    DuplicateTrackingError,
+    _apply_import_realtime_to_track_df,
+    apply_derived_features,
+    load_position_tracking,
+    update_track_df,
+)
 from SECQUOIA.gui.common.messages import show_folder_warning
 from SECQUOIA.gui.common.ui_utils import add_progress_bar, widen_to_hint
 from SECQUOIA.gui.loading_pipeline import (
@@ -73,7 +82,11 @@ from SECQUOIA.utils.positions import (
     position_index_from_number,
     position_number_from_folder,
 )
-from SECQUOIA.utils.timing import t_rebase_offset
+from SECQUOIA.utils.timing import (
+    current_t_range,
+    rebase_df_to_t_range,
+    t_rebase_offset,
+)
 
 LOG = logging.getLogger(__name__)
 
@@ -82,6 +95,7 @@ __all__ = [
     "load_position",
     "open_position_window",
     "parse_position_entries",
+    "reload_position_tracking",
     "resolve_position_index",
     "set_current_position_from_spinbox",
     "switch_to_position_with_progress",
@@ -260,6 +274,233 @@ def confirm_tracked_target(
     return None
 
 
+def _rerun_outlier_rules(main_window) -> None:
+    """Run the last outlier rules again on the current position."""
+    pack_dict = getattr(main_window, "_last_outlier_rules", None)
+    df = getattr(main_window, "filtered_df", None)
+    if not pack_dict or df is None or getattr(df, "empty", True):
+        return
+    try:
+        pack = RulesPack.from_dict(pack_dict)
+        df = run_outlier_pipeline(df, pack, outcol="Outlier_detection")
+        main_window.filtered_df = df
+        update_outlier_detection_in_track_df(
+            main_window, outcol="Outlier_detection"
+        )
+        replay_close_mask_detection(main_window, pack)
+        ensure_current_df_subset(main_window)
+        update_unique_outliers_ids(main_window, outcol="Outlier_detection")
+        _update_outlier_list(main_window, interactive=False)
+        if hasattr(main_window, "Outliers") and not _outliers_is_empty(
+            unique_review_ids(main_window)
+        ):
+            with contextlib.suppress(
+                RuntimeError, AttributeError, ValueError, TypeError, OSError
+            ):
+                main_window.Outliers.setChecked(True)
+        update_outlier_marker(main_window)
+    except (
+        RuntimeError,
+        AttributeError,
+        ValueError,
+        TypeError,
+        OSError,
+        ImportError,
+        KeyError,
+    ) as e:
+        LOG.warning("[Outliers] Auto re-run failed: %s", e)
+
+
+def _refresh_position_view(main_window) -> None:
+    """Refresh viewers, plots, gap rows and outliers after a position load."""
+    main_window.update_napari_viewer()
+    update_track_df(main_window)
+    update_plot(main_window)
+    with contextlib.suppress(RuntimeError, AttributeError, ValueError):
+        main_window.fit_all_plots()
+
+    add_missing_rows(main_window)
+    if hasattr(main_window, "ALL"):
+        with contextlib.suppress(RuntimeError, AttributeError, ValueError):
+            main_window.ALL.setChecked(True)
+    main_window.update_window_title()
+    main_window.current_outlier_index = 0
+    _rerun_outlier_rules(main_window)
+    with contextlib.suppress(
+        RuntimeError, AttributeError, ValueError, TypeError, OSError
+    ):
+        auto_select_first_item(main_window)
+
+
+def _position_busy(main_window) -> bool:
+    """True while a position is being loaded, switched or reloaded."""
+    return any(
+        getattr(main_window, flag, False)
+        for flag in (
+            "_loading_in_progress",
+            "_updating_images",
+            "_switching_position",
+        )
+    )
+
+
+_RELOAD_ERRORS = (
+    RuntimeError,
+    ValueError,
+    KeyError,
+    TypeError,
+    AttributeError,
+    OSError,
+    IndexError,
+)
+
+
+def _show_reload_message(main_window, icon, title, text, info) -> None:
+    """Show one of the tracking reload messages."""
+    box = QMessageBox(icon, title, text, QMessageBox.Ok, main_window)
+    box.setInformativeText(info)
+    box.exec_()
+
+
+def _confirm_reload(main_window, tag: str) -> bool:
+    """Ask before replacing the tracking of `tag`; True to go ahead."""
+    box = QMessageBox(main_window)
+    box.setIcon(QMessageBox.Warning)
+    box.setWindowTitle("Reload tracking?")
+    box.setText(f"Reload tracking for {tag}?")
+    box.setInformativeText(
+        f"SECQUOIA will reload the tracking files of {tag} and quantify "
+        "the position again.\n\n"
+        "• Tracking edits not stored in the tracking files are replaced.\n"
+        "• Curation status is reset; undo and redo are cleared."
+    )
+    box.findChild(QLabel, "qt_msgbox_informativelabel").setWordWrap(False)
+    reload_btn = box.addButton("Reload", QMessageBox.AcceptRole)
+    box.addButton(QMessageBox.Cancel)
+    box.setDefaultButton(reload_btn)
+    box.exec_()
+    return box.clickedButton() is reload_btn
+
+
+def _read_new_tracking(main_window, position: int, tag: str):
+    """Time-rebased tracking rows of `position`, or a message tuple."""
+    try:
+        rows = load_position_tracking(main_window, position)
+        if not rows.empty:
+            t_min, t_max, _, _ = current_t_range(main_window)
+            rows = rebase_df_to_t_range(rows, t_min, t_max)
+        detail = main_window.tracking_path
+    except DuplicateTrackingError as e:
+        groups = "\n".join(", ".join(g) for g in e.groups)
+        return None, (
+            "Duplicate trees",
+            f"Duplicate trees in {tag}",
+            (
+                "These trees are in more than one tracking file or folder. "
+                f"Remove the old ones, then reload again.\n\n{groups}"
+            ),
+        )
+    except (OSError, ValueError, KeyError, ImportError, RuntimeError) as e:
+        rows, detail = None, str(e)
+    if rows is None or rows.empty:
+        return None, (
+            "No tracking found",
+            f"No tracking found for {tag}",
+            (
+                f"No tracking points could be read for {tag}. Your current "
+                f"data is kept.\n\n{detail}"
+            ),
+        )
+    return rows, None
+
+
+def reload_position_tracking(main_window) -> None:
+    """Reload the current position's tracking files and quantify it again."""
+    position = getattr(main_window, "current_position_number", None)
+    if (
+        position is None
+        or getattr(main_window, "track_df", None) is None
+        or _position_busy(main_window)
+    ):
+        LOG.info("[Reload tracking] Skipped: no position or a load running.")
+        return
+    tag = f"p{int(position):04d}"
+    if not _confirm_reload(main_window, tag):
+        return
+
+    main_window._loading_in_progress = True
+    backup = main_window.track_df
+    dlg, bar, status_lbl, _start_btn, bridge = _create_loading_dialog(
+        main_window, title="Reloading tracking"
+    )
+    QApplication.setOverrideCursor(Qt.WaitCursor)
+    try:
+        bar.setValue(5)
+        status_lbl.setText(f"Reading tracking files for {tag}…")
+        QApplication.processEvents()
+        rows, problem = _read_new_tracking(main_window, position, tag)
+        if problem is not None:
+            dlg.close()
+            _show_reload_message(main_window, QMessageBox.Warning, *problem)
+            return
+
+        bar.setValue(15)
+        status_lbl.setText(f"Measuring {tag}…")
+        try:
+            others = backup[backup["Position"] != position]
+            main_window.track_df = pd.concat([others, rows], ignore_index=True)
+            _apply_import_realtime_to_track_df(main_window)
+            quantify(
+                main_window,
+                progress_cb=_make_subprogress_factory(bridge)(15, 90),
+            )
+            apply_derived_features(main_window)
+            for stack in _tracking_history_stacks(main_window):
+                stack.clear()
+            _refresh_position_view(main_window)
+        except _RELOAD_ERRORS:
+            LOG.exception("[Reload tracking] Measuring %s failed", tag)
+            main_window.track_df = backup
+            with contextlib.suppress(*_RELOAD_ERRORS):
+                save_track_df(main_window)
+            with contextlib.suppress(*_RELOAD_ERRORS):
+                _refresh_position_view(main_window)
+            dlg.close()
+            _show_reload_message(
+                main_window,
+                QMessageBox.Critical,
+                f"Couldn't measure {tag}",
+                f"Couldn't measure {tag}",
+                "Measuring failed. The previous tracking and measurements "
+                "are restored. See the log for details.",
+            )
+            return
+
+        bar.setValue(90)
+        status_lbl.setText("Saving results…")
+        QApplication.processEvents()
+        parser = getattr(main_window, "clt_parser", None)
+        if parser is not None and parser.folder_exp:
+            parser._index_existing_clt_files()
+        summary = (
+            f"{tag}: {rows['Identification'].nunique()} cells, "
+            f"{len(rows):,} points"
+        )
+        try:
+            main_window.on_save_clicked()
+            status_lbl.setText(f"Done. {summary} measured and saved.")
+        except (OSError, RuntimeError, AttributeError, TypeError) as e:
+            LOG.error("[Reload tracking] Saving %s failed: %s", tag, e)
+            status_lbl.setText(
+                f"Done. {summary} measured, but saving failed. "
+                "Use Save data (Ctrl+S)."
+            )
+        bar.setValue(100)
+    finally:
+        main_window._loading_in_progress = False
+        QApplication.restoreOverrideCursor()
+
+
 def load_position(main_window: QWidget, direction: str) -> None:
     """Load the next or previous position based on the direction, showing a custom pop-up progress dialog."""
     if not hasattr(main_window, "folder_list") or not main_window.folder_list:
@@ -347,34 +588,7 @@ def load_position(main_window: QWidget, direction: str) -> None:
     main_window.update_window_title()
     main_window.current_outlier_index = 0
 
-    pack_dict = getattr(main_window, "_last_outlier_rules", None)
-    df = getattr(main_window, "filtered_df", None)
-    if pack_dict and df is not None and not df.empty:
-        try:
-            pack = RulesPack.from_dict(pack_dict)
-            df = run_outlier_pipeline(df, pack, outcol="Outlier_detection")
-            main_window.filtered_df = df
-
-            update_outlier_detection_in_track_df(
-                main_window, outcol="Outlier_detection"
-            )
-            replay_close_mask_detection(main_window, pack)
-            ensure_current_df_subset(main_window)
-            update_unique_outliers_ids(main_window, outcol="Outlier_detection")
-            _update_outlier_list(main_window, interactive=False)
-            if hasattr(main_window, "Outliers") and not _outliers_is_empty(
-                unique_review_ids(main_window)
-            ):
-                main_window.Outliers.setChecked(True)
-            update_outlier_marker(main_window)
-        except (
-            ValueError,
-            KeyError,
-            TypeError,
-            RuntimeError,
-            AttributeError,
-        ) as e:
-            LOG.warning("[Outliers] Auto re-run failed: %s", e)
+    _rerun_outlier_rules(main_window)
 
     auto_select_first_item(main_window)
 
@@ -537,63 +751,7 @@ def switch_to_position_with_progress(
         ):
             QApplication.processEvents()
 
-        main_window.update_napari_viewer()
-        update_track_df(main_window)
-        update_plot(main_window)
-        bar.setValue(98)
-        with contextlib.suppress(RuntimeError, AttributeError, ValueError):
-            main_window.fit_all_plots()
-
-        add_missing_rows(main_window)
-        if hasattr(main_window, "ALL"):
-            with contextlib.suppress(RuntimeError, AttributeError, ValueError):
-                main_window.ALL.setChecked(True)
-        main_window.update_window_title()
-        main_window.current_outlier_index = 0
-
-        pack_dict = getattr(main_window, "_last_outlier_rules", None)
-        df = getattr(main_window, "filtered_df", None)
-        if pack_dict and df is not None and not getattr(df, "empty", True):
-            try:
-                pack = RulesPack.from_dict(pack_dict)
-                df = run_outlier_pipeline(df, pack, outcol="Outlier_detection")
-                main_window.filtered_df = df
-                update_outlier_detection_in_track_df(
-                    main_window, outcol="Outlier_detection"
-                )
-                replay_close_mask_detection(main_window, pack)
-                ensure_current_df_subset(main_window)
-                update_unique_outliers_ids(
-                    main_window, outcol="Outlier_detection"
-                )
-                _update_outlier_list(main_window, interactive=False)
-                if hasattr(main_window, "Outliers") and not _outliers_is_empty(
-                    unique_review_ids(main_window)
-                ):
-                    with contextlib.suppress(
-                        RuntimeError,
-                        AttributeError,
-                        ValueError,
-                        TypeError,
-                        OSError,
-                    ):
-                        main_window.Outliers.setChecked(True)
-                update_outlier_marker(main_window)
-            except (
-                RuntimeError,
-                AttributeError,
-                ValueError,
-                TypeError,
-                OSError,
-                ImportError,
-                KeyError,
-            ) as e:
-                LOG.warning("[Outliers] Auto re-run failed: %s", e)
-
-        with contextlib.suppress(
-            RuntimeError, AttributeError, ValueError, TypeError, OSError
-        ):
-            auto_select_first_item(main_window)
+        _refresh_position_view(main_window)
 
         bar.setValue(100)
         status_lbl.setText("Done.")

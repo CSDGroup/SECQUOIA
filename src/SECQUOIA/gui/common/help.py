@@ -82,6 +82,11 @@ class HelpDocs:
                 (None, ("Ctrl+Shift+K",), "Toggle Show Tracks"),
                 (None, ("Ctrl+Shift+I",), "Toggle Show IDs"),
                 (None, ("Ctrl+Shift+B",), "Toggle Tracking bar"),
+                (
+                    None,
+                    ("Ctrl+Shift+U",),
+                    "Reload tracking for the current position",
+                ),
             ],
         ),
         (
@@ -364,7 +369,7 @@ class HelpDocs:
                 parts.append(
                     f'<tr style="background-color:{bg};">'
                     f'<td align="center">{_visual_html(visual)}</td>'
-                    f'<td>{", ".join(_key_html(k) for k in keys)}</td>'
+                    f"<td>{', '.join(_key_html(k) for k in keys)}</td>"
                     f"<td>{escape(action)}</td></tr>"
                 )
             parts.append("</table>")

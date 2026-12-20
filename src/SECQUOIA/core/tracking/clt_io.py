@@ -103,6 +103,13 @@ class CLTParser:
         return ident
 
     @staticmethod
+    def cell_number(path: str, position: int) -> int | None:
+        """Cell number of a CLT file of `position` (``…_p0012-003….clt`` -> 3)."""
+        name = os.path.basename(path)
+        m = re.search(rf"(?:^|[_-])p0*{int(position)}-(\d+)", name)
+        return int(m.group(1)) if m else None
+
+    @staticmethod
     def _track_id_from_ident(ident: str) -> int:
         m = re.search(r"-(\d+)[^\d]*$", ident)
         return int(m.group(1)) if m else 1
@@ -666,14 +673,22 @@ class CLTParser:
         cp_tracking: bool,
         progress_fun: Callable[[int, int], None] | None = None,
         dry_run: bool = False,
+        position: int | None = None,
     ) -> pd.DataFrame:
-        """Load all .clt files in folder_exp and parse them into a track_df."""
+        """Load all .clt files in folder_exp (only those of `position`, if
+        given) and parse them into a track_df."""
         self.folder_exp = folder_exp
         self.folder_seg = folder_seg
         self.cp_tracking = cp_tracking
         self.dry_run = dry_run
 
         self._index_existing_clt_files()
+        if position is not None:
+            self.clt_paths = [
+                p
+                for p in self.clt_paths
+                if self.cell_number(p, position) is not None
+            ]
 
         total = len(self.clt_paths)
         if progress_fun:
