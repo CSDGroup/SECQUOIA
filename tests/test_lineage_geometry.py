@@ -353,11 +353,33 @@ def test_build_value_map_honours_valid_times(lineage_df, ident):
     assert len(vm[2]) == 11
 
 
-def test_build_value_map_drops_non_finite_values(lineage_df, ident):
+COL = "MeanNoBgCorrectedCh1M1"
+
+
+def test_build_value_map_gap_for_missing_value_on_acquired_frame(
+    lineage_df, ident
+):
     sub = lineage_df[lineage_df["Identification"] == ident].copy()
-    sub.loc[sub["t"] == 5, "MeanNoBgCorrectedCh1M1"] = np.nan
-    vm = build_value_map(sub, "MeanNoBgCorrectedCh1M1")
-    assert 5.0 not in vm[1]
+    sub.loc[(sub["t"] == 15) & (sub["TrackNumber"] == 3), COL] = np.nan
+    vm = build_value_map(sub, COL)
+    assert 15.0 not in vm[3]
+    assert 16.0 in vm[3]
+
+
+def test_build_value_map_holds_value_on_frames_not_acquired(lineage_df, ident):
+    sub = lineage_df[lineage_df["Identification"] == ident].copy()
+    sub.loc[sub["t"] % 3 != 0, COL] = np.nan
+    vm = build_value_map(sub, COL)
+    assert vm[1][4.0] == vm[1][5.0] == vm[1][3.0]
+    assert vm[1][6.0] != vm[1][5.0]
+
+
+def test_build_value_map_daughter_takes_over_parent_value(lineage_df, ident):
+    sub = lineage_df[lineage_df["Identification"] == ident].copy()
+    sub.loc[sub["t"] % 4 != 0, COL] = np.nan
+    vm = build_value_map(sub, COL)
+    assert vm[3][10.0] == vm[3][11.0] == vm[1][8.0]
+    assert vm[3][12.0] != vm[1][8.0]
 
 
 def test_build_value_map_returns_empty_for_missing_column(lineage_df, ident):
