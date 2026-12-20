@@ -217,6 +217,12 @@ class _Window:
         ):
             w.setToolTip(TOOLTIPSTEXT.SISTERS_CHK)
             ls.addWidget(w, 2, col)
+        main_window.sel_centre_combo = QComboBox()
+        for col, w in enumerate(
+            (QLabel("Centre on:"), main_window.sel_centre_combo), start=2
+        ):
+            w.setToolTip(TOOLTIPSTEXT.CENTRE_COMBO)
+            ls.addWidget(w, 2, col)
         sidebar.addWidget(grp_sel)
 
         # Advanced

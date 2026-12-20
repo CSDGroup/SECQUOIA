@@ -629,6 +629,9 @@ class TOOLTIPSTEXT:
     SISTERS_CHK: str = (
         "Draw the sister of the followed cell after each division."
     )
+    CENTRE_COMBO: str = (
+        "Centre the crop on this mask. If the mask is missing, the track point is used."
+    )
     BLACK_SPIN: str = "Black point (0–255)."
     WHITE_SPIN: str = "White point (0–255)."
     BW_INSPECTOR_BUTTON: str = (

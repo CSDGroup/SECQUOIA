@@ -101,16 +101,18 @@ class _Lineage:
         ]
         return [row, *(r for _, r in sister.head(1).iterrows())]
 
-    def _centroid_at_time(self, sub, col, lineage_path, t_index):
+    def _centroid_at_time(self, sub, col, lineage_path, t_index, mask=1):
         """Return the (x, y) centroid at exactly `t_index`, or None if no row exists there or its centroid is unusable."""
         row = self._row_at_time(sub, col, lineage_path, t_index)
         if row is None:
             return None
         with suppress(ValueError):
-            return self._extract_centroid(row)
+            return self._extract_centroid(row, mask)
         return None
 
-    def _find_prev_next_centroid_t(self, sub, col, lineage_path, t_index):
+    def _find_prev_next_centroid_t(
+        self, sub, col, lineage_path, t_index, mask=1
+    ):
         """Nearest previous/next t (within `sub`) with a usable centroid."""
         ts = sorted(int(t) for t in pd.unique(sub["t"].dropna()))
         prev_t = next(
@@ -118,7 +120,7 @@ class _Lineage:
                 t
                 for t in reversed(ts)
                 if t < t_index
-                and self._centroid_at_time(sub, col, lineage_path, t)
+                and self._centroid_at_time(sub, col, lineage_path, t, mask)
                 is not None
             ),
             None,
@@ -128,7 +130,7 @@ class _Lineage:
                 t
                 for t in ts
                 if t > t_index
-                and self._centroid_at_time(sub, col, lineage_path, t)
+                and self._centroid_at_time(sub, col, lineage_path, t, mask)
                 is not None
             ),
             None,
@@ -136,7 +138,7 @@ class _Lineage:
         return prev_t, next_t
 
     def _resolve_centroid(
-        self, main_window, ident, t_index, lineage_path, policy: str
+        self, main_window, ident, t_index, lineage_path, policy: str, mask=1
     ) -> tuple[float, float]:
         """Resolve the (x, y) centroid for `ident`/`lineage_path` at `t_index`."""
         df = getattr(main_window, "track_df", None)
@@ -145,14 +147,14 @@ class _Lineage:
             raise KeyError("MISSING_FRAME")
         col = self._track_number_column(main_window)
 
-        xy = self._centroid_at_time(sub, col, lineage_path, t_index)
+        xy = self._centroid_at_time(sub, col, lineage_path, t_index, mask)
         if xy is not None:
             return xy
         if policy == "Strict":
             raise KeyError("MISSING_FRAME")
 
         prev_t, next_t = self._find_prev_next_centroid_t(
-            sub, col, lineage_path, t_index
+            sub, col, lineage_path, t_index, mask
         )
         if policy == "Hold last":
             chosen_t = prev_t
@@ -172,7 +174,7 @@ class _Lineage:
 
         if chosen_t is None:
             raise KeyError("MISSING_FRAME")
-        xy = self._centroid_at_time(sub, col, lineage_path, chosen_t)
+        xy = self._centroid_at_time(sub, col, lineage_path, chosen_t, mask)
         if xy is None:
             raise KeyError("MISSING_FRAME")
         return xy

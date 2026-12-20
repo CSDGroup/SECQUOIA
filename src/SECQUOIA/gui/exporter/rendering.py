@@ -24,6 +24,7 @@ MASK_STYLE_DEFAULTS = {
 
 MASK_VIEW_DEFAULTS = {
     "show_sisters": False,
+    "centre_mask": 1,
     "shown_masks": [],
     "mask_styles": {},
     "show_cell_labels": False,
@@ -309,10 +310,10 @@ class _Rendering:
                     return fval
         return None
 
-    def _extract_centroid(self, row) -> tuple[float, float]:
-        """Return the (x, y) centroid from a track row, preferring M1 columns."""
-        x = self._pick_coord(row, "XMorphologyM1", "XMorphology")
-        y = self._pick_coord(row, "YMorphologyM1", "YMorphology")
+    def _extract_centroid(self, row, mask: int = 1) -> tuple[float, float]:
+        """Return the (x, y) centroid of mask `mask`, else the track point."""
+        x = self._pick_coord(row, f"XMorphologyM{mask}", "XMorphology")
+        y = self._pick_coord(row, f"YMorphologyM{mask}", "YMorphology")
         if x is None or y is None:
             raise ValueError("No usable centroid in track row.")
         return x, y
@@ -496,10 +497,12 @@ class _Rendering:
             t_index,
             st.get("lineage_path", []),
             policy,
+            st["centre_mask"],
         )
-        with suppress(ValueError):  # centre between the sisters if shown
+        with suppress(ValueError):
             sisters = self._cells_at(main_window, st, t_index)[1:]
-            pts = [(x, y), *map(self._extract_centroid, sisters)]
+            m = st["centre_mask"]
+            pts = [(x, y), *(self._extract_centroid(r, m) for r in sisters)]
             x, y = (float(v) for v in np.mean(pts, axis=0))
 
         crop_w = int(main_window.crop_full_x_input.value())

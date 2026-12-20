@@ -47,6 +47,7 @@ The crop size section defines the dimensions and area of each image displayed.
 - B/W Inspector – opens a GUI to adjust the black (B:) and white (W:) points of the selected channel.
 - Generations – opens a GUI to select specific generations to include in the export.
 - Show sisters – displays the sister of the followed cell after each division.
+- Centre on – the crop follows the centroid of the chosen mask (default `Mask 1`), or the `Track point`.
 
 ## Advanced Settings
 
