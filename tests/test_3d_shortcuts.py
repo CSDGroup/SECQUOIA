@@ -189,12 +189,14 @@ def test_the_default_keys_are_todays_keys(qapp):
 
 @pytest.fixture
 def clean_shortcuts():
-    """Remove every saved shortcut before and after the test."""
+    """Remove every saved shortcut (and any track display option a key press saved) before and after the test."""
     from SECQUOIA.gui.loading.experiment_paths import _settings
 
     _settings().remove("shortcuts")
+    _settings().remove("track_display")
     yield _settings()
     _settings().remove("shortcuts")
+    _settings().remove("track_display")
 
 
 def test_the_table_gives_todays_window_keys():

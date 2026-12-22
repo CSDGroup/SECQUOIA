@@ -12,9 +12,33 @@ non-displayed z), while the track ID labels sit in their own plane; in the 3D
 view (Ctrl+Y) tracks are at their true place.
 
 3D update (Module 16): the division button's tooltip names the current key.
+
+3D update (Module 17): the track display options are read, saved and reset in the
+user's settings (``load_track_display``, ``save_track_display``,
+``reset_track_display``, group ``track_display``, only options that differ from
+the default); ``napari_tail`` and ``napari_head`` give napari's tail and head
+length ("All" is 999999 time points). Track numbers are copied onto nearby planes
+(``track_label_copies``) with a colour feature: one colour on the cell's own plane,
+another on the planes around it. The line options (width, past, future, opacity, lines
+on or off) are sent to the Tracks layer by ``_apply_line_options`` and
+``apply_track_display`` (with ``labels=False`` the number copies are not rebuilt, so a
+line-only change stays quick; ``apply_track_label_size`` changes only the number size);
+the "Show Tracks" and "Show IDs" switches save their option;
+the old backup of the line settings (``_backup_line_render_state``,
+``_restore_line_render_state``) is removed. Each line point is drawn normally, faded or
+hidden (``track_line_alpha``): with the line limit on, a track is shown only if it passed
+within the line depth of the displayed plane in the shown time range; when a cell is
+selected, the tracks of ``highlighted_track_ids`` keep their colour and the other shown
+tracks fade (highlighted tracks follow the same depth rule). ``refresh_track_lines``
+applies this through ``Tracks.track_colors`` (napari's colours, kept in
+``metadata["base_track_colors"]`` after each data or colour-map change, with their
+transparency multiplied); it runs again when the plane or time point changes (one
+listener per viewer, ``_connect_track_step``) and when the selection changes.
 """
 
 import contextlib
+import logging
+from collections.abc import Collection
 from functools import partial
 
 import numpy as np
@@ -34,7 +58,207 @@ from SECQUOIA.core.tracking import (
     # on_undo_tracking_clicked, # TODO: tracking undo/redo hidden until further testing
 )
 from SECQUOIA.gui.dialogs.track_fuse_dialog import open_track_fuse_window
+from SECQUOIA.gui.lineage_tree.lineage_geometry import left, parent, right
+from SECQUOIA.gui.loading import experiment_paths
 from SECQUOIA.gui.main_window.shortcuts import fill_keys, load_user_keys
+
+LOG = logging.getLogger(__name__)
+
+TRACK_DISPLAY_GROUP = "track_display"
+TRACK_DISPLAY_OPTIONS: tuple[str, ...] = (
+    "show_track_ids",
+    "id_font_size",
+    "id_plane_depth",
+    "id_color_on_plane",
+    "id_color_off_plane",
+    "render_track_lines",
+    "limit_lines_to_planes",
+    "line_plane_depth",
+    "tail_length",
+    "tail_all",
+    "head_length",
+    "head_all",
+    "tail_width",
+    "opacity",
+    "highlight",
+    "faded_track_opacity",
+)
+HIGHLIGHT_CHOICES = ("cell", "cell_and_mother", "cell_and_daughters", "tree")
+ALL_TIME_POINTS = 999999
+
+
+def _read_option(raw, default, name: str):
+    """Convert a saved value to the type of ``default``; raise ValueError if it cannot."""
+    if isinstance(default, bool):
+        text = str(raw).strip().lower()
+        if text not in ("true", "false"):
+            raise ValueError(f"{name}: {raw!r} is not true or false")
+        return text == "true"
+    if isinstance(default, int):
+        return int(raw)
+    if isinstance(default, float):
+        return float(raw)
+    value = str(raw)
+    if name == "highlight" and value not in HIGHLIGHT_CHOICES:
+        raise ValueError(
+            f"{name}: {value!r} is not one of {HIGHLIGHT_CHOICES}"
+        )
+    return value
+
+
+def load_track_display() -> TracksViewConfig:
+    """Return the track display options saved by the user (defaults for the rest)."""
+    store = experiment_paths._settings()
+    cfg = TracksViewConfig()
+    for name in TRACK_DISPLAY_OPTIONS:
+        key = f"{TRACK_DISPLAY_GROUP}/{name}"
+        if not store.contains(key):
+            continue
+        default = getattr(cfg, name)
+        raw = store.value(key)
+        try:
+            setattr(cfg, name, _read_option(raw, default, name))
+        except (TypeError, ValueError):
+            LOG.warning(
+                "Saved track display option %s=%r cannot be read; using the default %r.",
+                name,
+                raw,
+                default,
+            )
+    return cfg
+
+
+def save_track_display(cfg: TracksViewConfig) -> None:
+    """Save the options that differ from the defaults; remove the others."""
+    store = experiment_paths._settings()
+    defaults = TracksViewConfig()
+    for name in TRACK_DISPLAY_OPTIONS:
+        key = f"{TRACK_DISPLAY_GROUP}/{name}"
+        value = getattr(cfg, name)
+        if value == getattr(defaults, name):
+            store.remove(key)
+        else:
+            store.setValue(key, value)
+    store.sync()
+
+
+def reset_track_display() -> None:
+    """Remove every saved track display option."""
+    store = experiment_paths._settings()
+    store.remove(TRACK_DISPLAY_GROUP)
+    store.sync()
+
+
+def track_label_copies(
+    points: np.ndarray, depth: int, n_planes: int
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Copy track-number points onto the planes around their own.
+
+    `points` are (N, 4) rows (t, z, y, x). Each point comes first as it is, then its
+    copies at z - 1, z + 1, z - 2, z + 2, ... up to `depth`, keeping only planes 0 to
+    `n_planes` - 1. Returns (data, source_rows, on_plane): `source_rows` is the input
+    row of each output row and `on_plane` is True for the originals. For (N, 3)
+    points (2D) or a depth of 0 the points are returned unchanged.
+    """
+    n = len(points)
+    if points.ndim != 2 or points.shape[1] != 4 or depth <= 0 or n == 0:
+        return points, np.arange(n), np.ones(n, dtype=bool)
+    offsets = [0]
+    for k in range(1, int(depth) + 1):
+        offsets += [-k, k]
+    blocks, rows, flags = [], [], []
+    for off in offsets:
+        z = points[:, 1] + off
+        keep = (z >= 0) & (z <= n_planes - 1)
+        block = points[keep].copy()
+        block[:, 1] = z[keep]
+        blocks.append(block)
+        rows.append(np.flatnonzero(keep))
+        flags.append(np.full(int(keep.sum()), off == 0))
+    return (
+        np.concatenate(blocks),
+        np.concatenate(rows),
+        np.concatenate(flags),
+    )
+
+
+def napari_tail(cfg: TracksViewConfig) -> int:
+    """Return napari's tail length: all time points, or ``cfg.tail_length``."""
+    return ALL_TIME_POINTS if cfg.tail_all else cfg.tail_length
+
+
+def napari_head(cfg: TracksViewConfig) -> int:
+    """Return napari's head length: all time points, or ``cfg.head_length``."""
+    return ALL_TIME_POINTS if cfg.head_all else cfg.head_length
+
+
+def track_line_alpha(
+    data: np.ndarray,
+    t: float,
+    plane: float | None,
+    cfg: TracksViewConfig,
+    highlighted: Collection[int] = (),
+) -> np.ndarray:
+    """How visible each line point is: 1.0 shown, ``cfg.faded_track_opacity`` faded, 0.0 hidden.
+
+    `data` is napari's sorted Tracks data, rows [track_id, t, (z,) y, x]. With the line
+    limit on, a `plane` and a plane column, a track is shown only if one of its points
+    between ``t - tail`` and ``t + head`` lies within ``cfg.line_plane_depth`` planes of
+    `plane`; otherwise every track is shown. When `highlighted` track ids are given, the
+    other shown tracks are faded. Hidden tracks stay hidden, highlighted or not.
+    """
+    data = np.asarray(data, dtype=float)
+    n = len(data)
+    if n == 0:
+        return np.ones(0, dtype=float)
+    ids = data[:, 0]
+    shown = np.ones(n, dtype=bool)
+    if plane is not None and data.shape[1] == 5 and cfg.limit_lines_to_planes:
+        times = data[:, 1]
+        in_range = (times >= t - napari_tail(cfg)) & (
+            times <= t + napari_head(cfg)
+        )
+        near = in_range & (np.abs(data[:, 2] - plane) <= cfg.line_plane_depth)
+        shown = np.isin(ids, np.unique(ids[near]))
+    if len(highlighted) > 0:
+        marked = np.isin(ids, np.asarray(list(highlighted), dtype=float))
+        alpha = np.where(marked, 1.0, float(cfg.faded_track_opacity))
+    else:
+        alpha = np.ones(n, dtype=float)
+    alpha[~shown] = 0.0
+    return alpha
+
+
+def highlighted_track_ids(
+    df: pd.DataFrame | None, ident, track_number, mode: str
+) -> set[int]:
+    """Track ids of the selected cell and, by `mode`, its mother, daughters or tree.
+
+    `ident` is the selected tree (column Identification, compared as text) and
+    `track_number` the cell in it (column TrackNumber, compared as an integer). `mode`
+    is one of ``HIGHLIGHT_CHOICES``. Gives an empty set when there is no table or
+    selection, or when the selected cell is not in the table.
+    """
+    if df is None or ident is None or track_number is None:
+        return set()
+    if not {"Identification", "TrackNumber", "track_id"} <= set(df.columns):
+        return set()
+    try:
+        n = int(track_number)
+    except (TypeError, ValueError):
+        return set()
+    rows = df.loc[df["Identification"].astype(str) == str(ident)]
+    numbers = pd.to_numeric(rows["TrackNumber"], errors="coerce")
+    if not (numbers == n).any():
+        return set()
+    if mode == "cell_and_mother":
+        rows = rows.loc[numbers.isin([n, parent(n)])]
+    elif mode == "cell_and_daughters":
+        rows = rows.loc[numbers.isin([n, left(n), right(n)])]
+    elif mode != "tree":
+        rows = rows.loc[numbers == n]
+    ids = pd.to_numeric(rows["track_id"], errors="coerce").dropna()
+    return {int(i) for i in ids.unique()}
 
 
 class TracksLayer:
@@ -245,59 +469,149 @@ class TracksLayer:
                     bool(self.tracking_bar_container.isVisible())
                 )
 
-    def _backup_line_render_state(self, layer):
-        """Store the layer's tail/head render settings in its metadata for later restore."""
-        meta = getattr(layer, "metadata", None)
-        if meta is None:
-            layer.metadata = {}
-            meta = layer.metadata
-        meta["__lines_backup__"] = {
-            "display_tail": bool(getattr(layer, "display_tail", True)),
-            "tail_length": int(getattr(layer, "tail_length", 0)),
-            "head_length": int(getattr(layer, "head_length", 0)),
-        }
-
-    def _restore_line_render_state(self, layer, cfg):
-        """Restore a tracks layer's tail/head render settings, or fall back to cfg."""
-        meta = getattr(layer, "metadata", {})
-        backup = meta.get("__lines_backup__")
-        if backup:
-            layer.display_tail = bool(backup.get("display_tail", True))
-            layer.tail_length = int(backup.get("tail_length", 0))
-            layer.head_length = int(backup.get("head_length", 0))
+    def _apply_line_options(self, layer, cfg: TracksViewConfig) -> None:
+        """Set the line width, opacity, past and future of a Tracks layer from cfg."""
+        layer.tail_width = cfg.tail_width
+        layer.opacity = cfg.opacity
+        if cfg.render_track_lines:
+            layer.display_tail = cfg.show_track_tail
+            layer.tail_length = napari_tail(cfg)
+            layer.head_length = napari_head(cfg)
         else:
-            layer.display_tail = bool(cfg.show_track_tail)
-            layer.tail_length = int(cfg.tail_length)
-            layer.head_length = int(cfg.head_length)
+            layer.display_tail = False
+            layer.head_length = 0
+
+    def apply_track_display(self, labels: bool = True) -> None:
+        """Apply the current track display options to every viewer at once.
+
+        With ``labels`` False the track number copies are not rebuilt (only the
+        line options, the visibility of the numbers and the line fading are
+        applied): rebuilding them takes seconds with large tables, and only the
+        number depth and the two number colours change them.
+        """
+        cfg = getattr(self, "tracks_cfg", None) or TracksViewConfig()
+        for viewer in getattr(self, "viewer_fluorescence", []):
+            layer = self._ensure_tracks_layer(viewer)
+            self._apply_line_options(layer, cfg)
+            if labels and getattr(self, "filtered_df", None) is not None:
+                self._update_track_label_layer(viewer, self.filtered_df)
+            label_layer = self._ensure_track_label_layer(viewer)
+            label_layer.visible = bool(cfg.show_track_ids)
+        refresh = getattr(self, "refresh_track_lines", None)
+        if refresh is not None:
+            refresh()
+        self._sync_tracks_menu_state()
+
+    def apply_track_label_size(self) -> None:
+        """Set the text size of the track numbers on every viewer from the options, without rebuilding them."""
+        cfg = getattr(self, "tracks_cfg", None) or TracksViewConfig()
+        for viewer in getattr(self, "viewer_fluorescence", []):
+            layers = getattr(viewer, "layers", None)
+            if layers is not None and "TrackLabels" in layers:
+                layers["TrackLabels"].text.size = cfg.id_font_size
+
+    def refresh_track_lines(self) -> None:
+        """Show, fade or hide the track lines of every viewer for its plane, time and the selection."""
+        for viewer in list(getattr(self, "viewer_fluorescence", None) or []):
+            self._refresh_track_lines_for_viewer(viewer)
+
+    def _capture_track_colors(self, layer) -> None:
+        """Keep napari's own colours of a Tracks layer, and its "color by" choice, as the base the fading starts from."""
+        colors = layer.track_colors
+        layer.metadata["base_track_colors"] = (
+            None if colors is None else np.array(colors, copy=True)
+        )
+        layer.metadata["base_color_by"] = layer.color_by
+
+    def _track_colors_changed(self, viewer, layer) -> None:
+        """Take napari's new colours as the base, then show, fade or hide the lines again."""
+        self._capture_track_colors(layer)
+        self._refresh_track_lines_for_viewer(viewer)
+
+    def _refresh_track_lines_for_viewer(self, viewer) -> None:
+        """Set the Tracks layer colours: napari's colours with the transparency of track_line_alpha.
+
+        The time point is ``viewer.dims.current_step[0]`` and, in a 4D viewer, the plane
+        is ``viewer.dims.current_step[1]``. Nothing is done for the placeholder layer.
+        The base colours are taken again when they are missing, have the wrong length,
+        or were taken with another "color by" choice.
+        """
+        layers = getattr(viewer, "layers", None)
+        if layers is None or "Tracks" not in layers:
+            return
+        layer = layers["Tracks"]
+        if layer.metadata.get("is_placeholder", False):
+            return
+        data = layer.data
+        if data is None or len(data) == 0:
+            return
+        base = layer.metadata.get("base_track_colors")
+        if (
+            base is None
+            or len(base) != len(data)
+            or layer.metadata.get("base_color_by") != layer.color_by
+        ):
+            # A new "color by" choice in napari's layer panel recoloured the
+            # tracks; its event is not listened to (setting track_colors emits it).
+            self._capture_track_colors(layer)
+            base = layer.metadata.get("base_track_colors")
+            if base is None or len(base) != len(data):
+                return
+        cfg = getattr(self, "tracks_cfg", None) or TracksViewConfig()
+        highlighted = highlighted_track_ids(
+            getattr(self, "filtered_df", None),
+            getattr(self, "ident", None),
+            getattr(self, "current_TrackNumber_plot", None),
+            cfg.highlight,
+        )
+        alpha = track_line_alpha(
+            data,
+            float(viewer.dims.current_step[0]),
+            zstack.current_z(viewer),
+            cfg,
+            highlighted,
+        )
+        colors = np.array(base, copy=True)
+        colors[:, 3] = colors[:, 3] * alpha
+        layer.track_colors = colors
+
+    def _connect_track_step(self, viewer) -> None:
+        """Refresh the track lines when the viewer's plane or time point changes (once per viewer)."""
+        viewers = getattr(self, "_track_step_viewers", None)
+        if viewers is None:
+            viewers = self._track_step_viewers = {}
+        if viewers.get(id(viewer)) is viewer:
+            return
+        viewers[id(viewer)] = viewer
+
+        def _on_step(event=None):
+            """Look the refresh method up at event time, so it can be replaced."""
+            self._refresh_track_lines_for_viewer(viewer)
+
+        # napari keeps a plain function alive (only bound methods are held weakly).
+        viewer.dims.events.current_step.connect(_on_step)
 
     def on_toggle_tracks_visible(self, checked: bool) -> None:
-        """Toggle track line/segment rendering; also makes the layer visible when enabling."""
+        """Toggle track line rendering and save the option; also makes the layer visible when enabling."""
 
         cfg = getattr(self, "tracks_cfg", None) or TracksViewConfig()
+        cfg.render_track_lines = bool(checked)
+        save_track_display(cfg)
 
-        for layer in self._foreach_tracks_layer():
-            if checked:
-                self._restore_line_render_state(layer, cfg)
-                if not layer.visible:
-                    layer.visible = True
-                with contextlib.suppress(
-                    RuntimeError, AttributeError, TypeError
-                ):
-                    layer.data = layer.data
-            else:
-                self._backup_line_render_state(layer)
-                layer.display_tail = False
-                layer.head_length = 0
-                if int(getattr(layer, "tail_length", 0)) <= 0:
-                    layer.tail_length = 1
-
-        if hasattr(self, "tracks_cfg"):
-            self.tracks_cfg.render_track_lines = bool(checked)
+        for viewer in getattr(self, "viewer_fluorescence", []):
+            layer = self._ensure_tracks_layer(viewer)
+            self._apply_line_options(layer, cfg)
+            if checked and not layer.visible:
+                layer.visible = True
+            with contextlib.suppress(RuntimeError, AttributeError, TypeError):
+                layer.data = layer.data
+                self._capture_track_colors(layer)
+            self._refresh_track_lines_for_viewer(viewer)
 
         self._sync_tracks_menu_state()
 
     def on_toggle_tracks_ids(self, checked: bool) -> None:
-        """Toggle custom track labels instead of napari's native numeric track IDs."""
+        """Toggle custom track labels instead of napari's native numeric track IDs, and save the option."""
 
         for viewer in getattr(self, "viewer_fluorescence", []):
             track_layer = self._ensure_tracks_layer(viewer)
@@ -312,6 +626,7 @@ class TracksLayer:
 
         if hasattr(self, "tracks_cfg"):
             self.tracks_cfg.show_track_ids = bool(checked)
+            save_track_display(self.tracks_cfg)
 
         self._sync_tracks_menu_state()
 
@@ -378,8 +693,7 @@ class TracksLayer:
             )
 
             layer.display_id = False
-            layer.display_tail = bool(cfg.show_track_tail)
-            layer.opacity = float(cfg.opacity)
+            self._apply_line_options(layer, cfg)
 
             # Start hidden if configured
             layer.visible = not cfg.init_hidden_until_data
@@ -387,6 +701,14 @@ class TracksLayer:
             if cfg.use_placeholder_row:
                 layer.metadata["is_placeholder"] = True
 
+            def _on_colormap(event=None, layer=layer):
+                """napari recoloured the tracks: take the new colours as the base."""
+                self._track_colors_changed(viewer, layer)
+
+            # Not events.color_by: setting track_colors emits it.
+            layer.events.colormap.connect(_on_colormap)
+
+        self._connect_track_step(viewer)
         return viewer.layers["Tracks"]
 
     def _sort_tracks_array_inplace(self, arr) -> np.ndarray:
@@ -448,10 +770,14 @@ class TracksLayer:
         if updated.size:
             updated[:, 0] = updated[:, 0].astype(np.int64, copy=False)
             layer.data = updated
+            self._capture_track_colors(layer)
             self._update_track_label_layer(viewer, self.filtered_df)
 
         if updated.size > 0 and layer.metadata.get("is_placeholder", False):
             self._clear_placeholder_flag(layer, cfg)
+
+        if updated.size:
+            self._refresh_track_lines_for_viewer(viewer)
 
         self._sync_tracks_menu_state()
 
@@ -514,6 +840,7 @@ class TracksLayer:
                 arr[:, 0] = arr[:, 0].astype(np.int64, copy=False)
 
                 layer.data = arr
+                self._capture_track_colors(layer)
                 self._update_track_label_layer(viewer, self.filtered_df)
                 if layer.metadata.get("is_placeholder", False):
                     if (
@@ -524,6 +851,7 @@ class TracksLayer:
                         del layer.metadata["is_placeholder"]
                     except (RuntimeError, AttributeError, TypeError):
                         layer.metadata["is_placeholder"] = False
+                self._refresh_track_lines_for_viewer(viewer)
             self._sync_tracks_menu_state()
             return
 
@@ -548,6 +876,24 @@ class TracksLayer:
             .str.replace(r"\.0$", "", regex=True)
         )
 
+    def _track_label_text(self) -> dict:
+        """The text settings of the TrackLabels layer: size and a colour per point."""
+        cfg = getattr(self, "tracks_cfg", None) or TracksViewConfig()
+        return {
+            "string": "{track_label}",
+            "size": cfg.id_font_size,
+            "color": {"feature": "text_color"},
+        }
+
+    def _track_label_defaults(self) -> dict:
+        """Feature values napari gives TrackLabels rows it adds before the features are set.
+
+        Without them the new rows have no colour (NaN) for a moment and napari warns
+        "Applying the encoding failed".
+        """
+        cfg = getattr(self, "tracks_cfg", None) or TracksViewConfig()
+        return {"track_label": "", "text_color": cfg.id_color_on_plane}
+
     def _ensure_track_label_layer(self, viewer):
         """Ensure a Points layer exists for custom track labels."""
         # Points are (t, z, y, x) in 3D; replace a layer of the wrong size.
@@ -562,12 +908,12 @@ class TracksLayer:
                 np.empty((0, n_dims), dtype=float),
                 name="TrackLabels",
                 size=1,
-                properties={"track_label": np.asarray([], dtype=str)},
-                text={
-                    "string": "{track_label}",
-                    "size": 10,
-                    "color": "white",
+                features={
+                    "track_label": np.asarray([], dtype=str),
+                    "text_color": np.asarray([], dtype=str),
                 },
+                feature_defaults=self._track_label_defaults(),
+                text=self._track_label_text(),
             )
 
             with contextlib.suppress(RuntimeError, AttributeError, TypeError):
@@ -586,20 +932,32 @@ class TracksLayer:
     def _update_track_label_layer(self, viewer, df):
         """Refresh the TrackLabels points/text from df, clearing it when df is empty."""
         label_layer = self._ensure_track_label_layer(viewer)
+        empty = {
+            "track_label": np.asarray([], dtype=str),
+            "text_color": np.asarray([], dtype=str),
+        }
 
         if df is None or len(df) == 0:
             label_layer.data = np.empty((0, self._track_dims()), dtype=float)
-            label_layer.properties = {"track_label": np.asarray([], dtype=str)}
+            label_layer.features = empty
+            label_layer.text = self._track_label_text()
             return
 
-        label_data = self._track_point_array(df, with_id=False)
-
+        cfg = getattr(self, "tracks_cfg", None) or TracksViewConfig()
+        points = self._track_point_array(df, with_id=False)
+        depth = cfg.id_plane_depth if self._track_dims() == 4 else 0
+        label_data, source_rows, on_plane = track_label_copies(
+            points, depth, len(getattr(self, "z_values", None) or [])
+        )
         labels = df["track_label"].to_numpy(dtype=str)
 
+        # Setting features resets the defaults; set them again before rows are added.
+        label_layer.feature_defaults = self._track_label_defaults()
         label_layer.data = label_data
-        label_layer.properties = {"track_label": labels}
-        label_layer.text = {
-            "string": "{track_label}",
-            "size": 10,
-            "color": "white",
+        label_layer.features = {
+            "track_label": labels[source_rows],
+            "text_color": np.where(
+                on_plane, cfg.id_color_on_plane, cfg.id_color_off_plane
+            ),
         }
+        label_layer.text = self._track_label_text()

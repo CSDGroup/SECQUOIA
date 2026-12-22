@@ -399,7 +399,10 @@ def test_tracks_layer_is_replaced_when_its_size_is_wrong(track_viewer):
 def test_track_labels_have_a_plane_in_3d(track_viewer):
     """TrackLabels points are (t, z, y, x) in 3D and (t, y, x) in 2D."""
     df = _track_df(ZMorphology=[0, 3])
-    TrackHost(track_viewer)._update_track_label_layer(track_viewer, df)
+    host = TrackHost(track_viewer)
+    # No copies on nearby planes (Module 17).
+    host.tracks_cfg.id_plane_depth = 0
+    host._update_track_label_layer(track_viewer, df)
     assert track_viewer.layers["TrackLabels"].data.shape == (2, 4)
     TrackHost(track_viewer, planes=1)._update_track_label_layer(
         track_viewer, df

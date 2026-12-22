@@ -7,6 +7,13 @@ Project", enabled for 3D data with a known Z step only
 3D update (Module 16): menu texts and tooltips that name a key ask the
 shortcut table for the current key (``show_menu_key``, ``show_key_tooltip``); Help has "Keyboard shortcuts…"
 after "Hotkeys & Mouse", which opens the window that edits the keys.
+
+3D update (Module 17): track display options are read from the user's settings
+at start (``load_track_display``). The selection refreshes the track lines:
+``ident`` and ``current_TrackNumber_plot`` are properties whose setters call
+``refresh_track_lines`` once the viewers exist (a failure there is logged and never
+stops the selection). View > Tracking has "Track display…" after "Show IDs",
+which opens the window that edits the track display options.
 """
 
 import logging
@@ -80,7 +87,10 @@ from SECQUOIA.gui.main_window.layer_visibility import LayerVisibility
 from SECQUOIA.gui.main_window.measurement_picking import MeasurementPicking
 from SECQUOIA.gui.main_window.mouse_bindings import MouseBindings
 from SECQUOIA.gui.main_window.shortcuts import show_key_tooltip, show_menu_key
-from SECQUOIA.gui.main_window.tracks_layer import TracksLayer
+from SECQUOIA.gui.main_window.tracks_layer import (
+    TracksLayer,
+    load_track_display,
+)
 from SECQUOIA.gui.main_window.viewer_contrast import ViewerContrast
 from SECQUOIA.gui.main_window.viewer_setup import ViewerSetup
 from SECQUOIA.gui.main_window.viewer_toolbar import ViewerToolbar
@@ -126,6 +136,39 @@ class MainWindow(
 
     # Colour lookup for the row summary labels (feature / mask / channel / operator).
     _SUMMARY_COLORS = ColorStyle.as_dict()
+
+    @property
+    def ident(self):
+        """The selected tree (Tree-ID, column Identification), or None."""
+        return self.__dict__.get("_ident")
+
+    @ident.setter
+    def ident(self, value) -> None:
+        """Store the selected tree and show its track lines highlighted."""
+        self.__dict__["_ident"] = value
+        self._refresh_lines_after_selection()
+
+    @property
+    def current_TrackNumber_plot(self):
+        """The selected cell inside the tree (column TrackNumber), or None."""
+        return self.__dict__.get("_current_TrackNumber_plot")
+
+    @current_TrackNumber_plot.setter
+    def current_TrackNumber_plot(self, value) -> None:
+        """Store the selected cell and show its track line highlighted."""
+        self.__dict__["_current_TrackNumber_plot"] = value
+        self._refresh_lines_after_selection()
+
+    def _refresh_lines_after_selection(self) -> None:
+        """Refresh the track lines once the viewers exist; a failure is logged, never raised."""
+        if "viewer_fluorescence" not in self.__dict__:
+            return
+        try:
+            self.refresh_track_lines()
+        except Exception:  # noqa: BLE001 - selecting a cell must keep working
+            LOG.exception(
+                "Could not refresh the track lines after a selection."
+            )
 
     def __init__(self) -> None:
         """Initialize the main window, state, menus, viewers, and layouts."""
@@ -443,17 +486,23 @@ class MainWindow(
             self._lineage_y_map = (
                 {}
             )  # Dictionary mapping track numbers to Y-axis positions in the lineage tree
-            tracks_cfg_dict = getattr(self, "app_config", {}).get(
-                "tracks_view", {}
-            )
-            self.tracks_cfg = TracksViewConfig.from_dict(
-                tracks_cfg_dict
-            )  # Configuration for tracks visualization.
+            # Configuration for tracks visualization.
+            self.tracks_cfg = load_track_display()
 
             self._outlier_marker_items = (
                 {}
             )  # Dictionary storing plot marker items that indicate outlier time points with orange stars.
             self.jump_channel = None  # Selected channel for jump within channel to next time point
+
+    def _open_track_display_dialog(self) -> None:
+        """Open View > Tracking > Track display..."""
+        # Imported here: the dialog module imports gui.main_window.tracks_layer,
+        # and importing it at the top of this module would be circular.
+        from SECQUOIA.gui.dialogs.track_display_dialog import (
+            open_track_display_dialog,
+        )
+
+        open_track_display_dialog(self)
 
     def _update_z_step_action(self) -> None:
         """Enable "Change Z step" when ``can_change_z_step`` says so."""
@@ -906,6 +955,13 @@ class MainWindow(
         self.action_tracks_ids.setChecked(bool(cfg.show_track_ids))
         self.action_tracks_ids.toggled.connect(self.on_toggle_tracks_ids)
         tracking_menu.addAction(self.action_tracks_ids)
+
+        # Track display window
+        self.action_track_display = QAction("Track display\u2026", self)
+        self.action_track_display.triggered.connect(
+            self._open_track_display_dialog
+        )
+        tracking_menu.addAction(self.action_track_display)
 
         # Dynamics plot submenu
         dynamics_plots_menu = QMenu("Dynamics plots", self)

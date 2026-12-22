@@ -2,6 +2,10 @@
 
 3D update (Module 16): tooltips that name a key are templates filled with the
 current key.
+
+3D update (Module 17): ``TracksViewConfig`` has the track display options (number
+depth, colours and size, line depth, past and future "All", line width, the
+highlight choice and the faded opacity); the tail now defaults to 5 time points.
 """
 
 import sys
@@ -66,11 +70,24 @@ class TracksViewConfig:
     auto_show_on_first_data: bool = True
 
     show_track_ids: bool = True
+    id_font_size: int = 10
+    id_plane_depth: int = 1
+    id_color_on_plane: str = "#ffffff"
+    id_color_off_plane: str = "#808080"
     render_track_lines: bool = True
+    limit_lines_to_planes: bool = True
+    line_plane_depth: int = 4
     show_track_tail: bool = True
     head_length: int = 0
-    tail_length: int = 999999
+    head_all: bool = False
+    tail_length: int = 5
+    tail_all: bool = False
+    tail_width: int = 2
     opacity: float = 1.0
+    highlight: Literal[
+        "cell", "cell_and_mother", "cell_and_daughters", "tree"
+    ] = "cell"
+    faded_track_opacity: float = 0.2
 
     sort_primary: Literal["track_id", "t"] = "track_id"
     sort_secondary: Literal["track_id", "t"] = "t"
