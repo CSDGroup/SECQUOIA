@@ -245,6 +245,8 @@ Developers can score the mask-to-track linking against hand-checked annotations.
 
 ## Citation
 
+Please cite the following publication when you use SECQUOIA:
+
 ```
 @article{10.1016/j.softx.2026.103338,
     doi = {10.1016/j.softx.2026.103338},
