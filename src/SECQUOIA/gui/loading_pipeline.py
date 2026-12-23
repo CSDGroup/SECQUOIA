@@ -173,6 +173,8 @@ def run_loading(main_window) -> None:
             )
             return
 
+    main_window._tracks_read_in_dialog = False
+
     mode = getattr(main_window, "loading_format", "Positions")
     _set_loading_status(
         main_window, f"Loading mode selected → {mode}", kind="info"

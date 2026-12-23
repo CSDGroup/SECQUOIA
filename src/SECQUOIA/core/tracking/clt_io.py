@@ -26,10 +26,30 @@ from SECQUOIA.utils.io_reload import (
 )
 
 __all__ = [
+    "UNITS_CHOICES",
+    "UNITS_PX",
+    "UNITS_UM",
     "CLTParser",
+    "clt_parser_for",
 ]
 
 LOG = logging.getLogger(__name__)
+
+UNITS_UM = "GlobalMicroMeter"
+UNITS_PX = "LocalPixel"
+UNITS_CHOICES = (UNITS_UM, UNITS_PX)
+NO_UNITS = "no label"
+_UNITS_RE = re.compile(
+    r'^\s*%%\s*TrackingData\b[^\n]*?\bUnits\s*=\s*"([^"]*)"', re.MULTILINE
+)
+
+
+def clt_parser_for(main_window) -> CLTParser:
+    """A CLTParser with the experiment's TATexp.xml and tracking units."""
+    return CLTParser(
+        getattr(main_window, "xml_path", None),
+        local_pixel_units=getattr(main_window, "tracking_units", UNITS_UM),
+    )
 
 
 def _int_column(df: pd.DataFrame, name: str, default: int) -> pd.Series:
@@ -82,11 +102,24 @@ class CLTParser:
     coordinates into pixel coordinates and to resolve cross-position tracking.
     """
 
-    def __init__(self, tat_xml_path: str | None = None):
+    def __init__(
+        self,
+        tat_xml_path: str | None = None,
+        local_pixel_units: str = UNITS_UM,
+    ):
         """Set up an empty parser, optionally backed by TAT metadata."""
         self.tat: TATParser | None = None
         if tat_xml_path and os.path.exists(tat_xml_path):
             self.tat = TATParser.from_xml(tat_xml_path)
+        if local_pixel_units not in UNITS_CHOICES:
+            LOG.warning(
+                "Unknown tracking units %r, using %s",
+                local_pixel_units,
+                UNITS_UM,
+            )
+            local_pixel_units = UNITS_UM
+        self.local_pixel_units = local_pixel_units
+        self.units_found: dict[str, int] = {}
 
         self.folder_exp: str | None = None
         self.folder_seg: str | None = None
@@ -114,15 +147,40 @@ class CLTParser:
         m = re.search(r"-(\d+)[^\d]*$", ident)
         return int(m.group(1)) if m else 1
 
-    def _apply_pixel_conversion(self, df: pd.DataFrame) -> pd.DataFrame:
+    @staticmethod
+    def declared_units(text: str) -> str | None:
+        """The Units label of the '%% TrackingData' block, None if absent."""
+        m = _UNITS_RE.search(text)
+        return m.group(1) if m else None
+
+    @property
+    def lacks_tat(self) -> bool:
+        """GlobalMicroMeter without a TATexp.xml: nothing can be converted."""
+        return self.tat is None and self.local_pixel_units == UNITS_UM
+
+    def converts(self, units: str | None) -> bool:
+        if self.tat is None:
+            return False
+        if units == UNITS_UM:
+            return True
+        return self.local_pixel_units == UNITS_UM
+
+    def _apply_pixel_conversion(
+        self, df: pd.DataFrame, convert: pd.Series | None = None
+    ) -> pd.DataFrame:
         """Convert global offsets (x, y) to pixel coordinates using TAT metadata.
 
         x_px = (x_global - posX) / um_per_px
         y_px = (y_global - posY) / um_per_px
+
+        Only rows where `convert` is True are converted (all, if None);
+        the others are already pixels.
         """
         if self.tat is None:
             return df
         pos_map = self.tat.pos_map
+        needed = df["Position"] if convert is None else df["Position"][convert]
+        self._require_positions(needed.unique())
         um_per_px = self.tat.um_per_px
 
         posx = df["Position"].map(
@@ -133,8 +191,13 @@ class CLTParser:
         )
 
         out = df.copy()
-        out["XMorphology"] = (df["XMorphology"] - posx) / um_per_px
-        out["YMorphology"] = (df["YMorphology"] - posy) / um_per_px
+        x_px = (df["XMorphology"] - posx) / um_per_px
+        y_px = (df["YMorphology"] - posy) / um_per_px
+        if convert is not None:
+            x_px = x_px.where(convert, df["XMorphology"])
+            y_px = y_px.where(convert, df["YMorphology"])
+        out["XMorphology"] = x_px
+        out["YMorphology"] = y_px
         out[["XMorphology", "YMorphology"]] = np.rint(
             out[["XMorphology", "YMorphology"]]
         ).astype(int)
@@ -262,11 +325,20 @@ class CLTParser:
 
         return "\n".join(lines)
 
-    def _global_xy(self, position, x_px, y_px):
-        """Inverse of _apply_pixel_conversion: pixel coords -> global 'LocalPixel'."""
-        if self.tat is None:
+    def _require_positions(self, positions) -> None:
+        """Raise ValueError if the TATexp.xml lacks one of `positions`."""
+        missing = sorted({int(p) for p in positions} - set(self.tat.pos_map))
+        if missing:
+            numbers = ", ".join(map(str, missing))
+            raise ValueError(
+                f"The TATexp.xml has no coordinates for position {numbers}."
+            )
+
+    def _global_xy(self, position, x_px, y_px, convert: bool = True):
+        if self.tat is None or not convert:
             return x_px, y_px
-        posx, posy = self.tat.pos_map.get(int(position), (0.0, 0.0))
+        self._require_positions([position])
+        posx, posy = self.tat.pos_map[int(position)]
         um = self.tat.um_per_px
         return x_px * um + posx, y_px * um + posy
 
@@ -281,6 +353,15 @@ class CLTParser:
         schema = self._resolve_column_schema(m.group(0), "")
         if schema.i_t is None:
             return text
+        units = self.declared_units(text)
+        if units == UNITS_UM and self.tat is None:
+            LOG.warning(
+                "Tracking points not updated in a %s file without a "
+                "TATexp.xml",
+                UNITS_UM,
+            )
+            return text
+        convert = self.converts(units)
         points = {
             (int(tn), int(t) + t_offset + 1): (int(pos), float(x), float(y))
             for tn, t, pos, x, y in df_ident[cols]
@@ -299,15 +380,18 @@ class CLTParser:
             if parsed is not None:
                 point = points.get((cell_id, int(parsed[0]) + 1))
                 if point is not None and point[0] == parsed[1]:
-                    line = self._moved_line(line, schema, parsed, point)
+                    line = self._moved_line(
+                        line, schema, parsed, point, convert
+                    )
             out.append(line)
         return text[: m.start()] + "".join(out) + text[m.end() :]
 
-    def _moved_line(self, line: str, schema, parsed, point) -> str:
-        """`line` with x and y set to `point`, unchanged if on the same pixel."""
+    def _moved_line(
+        self, line: str, schema, parsed, point, convert: bool = True
+    ) -> str:
         pos, x_px, y_px = point
         x_file, y_file = parsed[2], parsed[3]
-        if self.tat is not None:
+        if self.tat is not None and convert:
             if pos not in self.tat.pos_map:
                 return line
             posx, posy = self.tat.pos_map[pos]
@@ -320,7 +404,7 @@ class CLTParser:
 
         body = line.rstrip()
         parts = body.split(";")
-        xg, yg = self._global_xy(pos, x_px, y_px)
+        xg, yg = self._global_xy(pos, x_px, y_px, convert)
         parts[schema.i_x] = f"{xg:.10g}"
         parts[schema.i_y] = f"{yg:.10g}"
         new_body = ";".join(parts)
@@ -339,15 +423,18 @@ class CLTParser:
         Row format: TimePoint;FieldOfView;ZIndex;ImagingChannel;x;y
         - TimePoint is 1-based in the file; ``t_offset`` is added to ``t``
           first, so a rebased interval keeps its original file time points.
-        - x/y are converted from internal pixels back to global coords via TAT.
+        - x/y and the Units label follow ``local_pixel_units``: stage
+          micrometres (via TAT) or pixels. Without TAT they stay pixels.
         """
         df = df_ident.copy()
         df = df[df["TrackNumber"].notna() & df["t"].notna()]
         if df.empty:
             return ""
 
+        convert = self.converts(None)
+        units = UNITS_UM if convert else UNITS_PX
         lines = [
-            '%% TrackingData Units="LocalPixel"',
+            f'%% TrackingData Units="{units}"',
             "\t% Columns",
             "\t\t% Frame",
             "\t\t\tTimePoint",
@@ -392,8 +479,8 @@ class CLTParser:
                 x_px = 0.0 if pd.isna(x_px) else float(x_px)
                 y_px = 0.0 if pd.isna(y_px) else float(y_px)
 
-                xg, yg = self._global_xy(pos, x_px, y_px)
-                lines.append(f"\t\t{tp};{pos};1;0;{xg:.6g};{yg:.6g}")
+                xg, yg = self._global_xy(pos, x_px, y_px, convert)
+                lines.append(f"\t\t{tp};{pos};1;0;{xg:.10g};{yg:.10g}")
 
         return "\n".join(lines)
 
@@ -597,14 +684,19 @@ class CLTParser:
 
     def _rows_from_file(self, path: str) -> list[tuple]:
         """Parse one CLT file into a list of plain tuples."""
+        return self._read_file(path)[0]
+
+    def _read_file(self, path: str) -> tuple[list[tuple], str | None]:
+        """Parse one CLT file into row tuples and its declared Units."""
         with open(path, encoding="utf-8", errors="replace") as f:
             text = f.read()
         text = self._remove_secquoia_quant_blocks(text)
 
         m = self._TRACKINGDATA_RE.search(text)
         if not m:
-            return []
+            return [], None
         chunk = m.group(0)
+        units = self.declared_units(chunk)
 
         schema = self._resolve_column_schema(chunk, path)
         ident = self._identification_from_path(path)
@@ -629,31 +721,39 @@ class CLTParser:
                         ident,
                     )
                 )
-        return rows
+        return rows, units
 
     def _finalize_rows(
         self,
         rows: list[tuple],
         src: list[int] | None,
         cp_tracking: bool,
+        convert: list[bool] | None = None,
     ) -> pd.DataFrame:
         """Turn accumulated row tuples into the standard track DataFrame."""
         if not rows:
             return pd.DataFrame(columns=self._ROW_COLS)
 
         df = pd.DataFrame(rows, columns=self._ROW_COLS)
+        conv = (
+            pd.Series(True, index=df.index)
+            if convert is None
+            else pd.Series(convert, index=df.index, dtype=bool)
+        )
 
         # Use TAT to determine Position from the original (global) offsets
         # TODO:cross-position tracking
-        if self.tat is not None and cp_tracking:
-            df["Position"] = [
+        if self.tat is not None and cp_tracking and conv.any():
+            df.loc[conv, "Position"] = [
                 self.tat.query_index(x, y)
                 for x, y in zip(
-                    df["XMorphology"], df["YMorphology"], strict=False
+                    df.loc[conv, "XMorphology"],
+                    df.loc[conv, "YMorphology"],
+                    strict=False,
                 )
             ]
 
-        df = self._apply_pixel_conversion(df)
+        df = self._apply_pixel_conversion(df, conv)
 
         keep = df["Cellfate"]
         df["Cellfate"] = "Healthy"
@@ -696,11 +796,24 @@ class CLTParser:
 
         all_rows: list[tuple] = []
         src: list[int] = []
+        convert: list[bool] = []
+        self.units_found = {}
         for idx, p in enumerate(self.clt_paths, start=1):
             try:
-                r = self._rows_from_file(p)
+                r, units = self._read_file(p)
+                label = units or NO_UNITS
+                self.units_found[label] = self.units_found.get(label, 0) + 1
+                if units == UNITS_UM and self.tat is None:
+                    LOG.warning(
+                        "%s: labelled %s, but there is no TATexp.xml to "
+                        "convert it to pixels; file skipped",
+                        os.path.basename(p),
+                        UNITS_UM,
+                    )
+                    continue
                 all_rows.extend(r)
                 src.extend([idx] * len(r))
+                convert.extend([self.converts(units)] * len(r))
             except (
                 OSError,
                 UnicodeDecodeError,
@@ -713,7 +826,7 @@ class CLTParser:
                 if progress_fun:
                     progress_fun(idx, total)
 
-        return self._finalize_rows(all_rows, src, cp_tracking)
+        return self._finalize_rows(all_rows, src, cp_tracking, convert)
 
     def _index_existing_clt_files(self) -> None:
         """Build self.clt_paths and self.clt_paths_by_ident from folder_exp."""
@@ -887,7 +1000,7 @@ class CLTParser:
 
     def export_quantifications_to_clt(
         self,
-        df: pd.DataFrame,
+        df: pd.DataFrame | None,
         user: str,
         remark: str = "",
         progress_fun: Callable[[int, int], None] | None = None,
@@ -897,6 +1010,8 @@ class CLTParser:
         t_offset: int = 0,
     ) -> None:
         """Export quantifications from a track DataFrame into CLT files."""
+        if df is None:
+            return
         if "Identification" not in df.columns:
             raise ValueError(
                 "Quantification export requires a DataFrame with an 'Identification' column."
@@ -907,6 +1022,14 @@ class CLTParser:
                 "CLTParser.folder_exp is not set. Call load_folder(...) "
                 "before export_quantifications_to_clt, or set folder_exp manually."
             )
+
+        if self.lacks_tat:
+            LOG.warning(
+                "[CLT export] No TATexp.xml to convert pixels to %s; the "
+                ".clt files are left unchanged",
+                UNITS_UM,
+            )
+            return
 
         new_root = output_root or self.folder_exp
         started = time.perf_counter()

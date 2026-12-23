@@ -1,10 +1,56 @@
-"""Clears main_window state before (re)loading an experiment or dataset."""
+"""Clears, or puts back, main_window state around loading an experiment."""
 
 from __future__ import annotations
 
 import contextlib
 
-__all__ = ["_reset_dataset_state", "_reset_loaded_experiment"]
+__all__ = [
+    "_remember_open_project",
+    "_reset_dataset_state",
+    "_reset_loaded_experiment",
+    "_restore_open_project",
+]
+
+_PROJECT_ATTRS = (
+    "project_name",
+    "user",
+    "folder",
+    "folder_list",
+    "experiment_name",
+    "position_folders",
+    "position_indices",
+    "position_min",
+    "position_max",
+    "tracking_format",
+    "tracking_path",
+    "xml_path",
+    "cp_tracking",
+    "threshold",
+    "min_mask_size",
+    "time_interval",
+    "loading_format",
+    "import_rt_path",
+    "use_import_rt",
+    "background_correction_path",
+    "use_background_correction",
+)
+
+
+def _remember_open_project(main_window) -> None:
+    main_window._open_project = {
+        name: getattr(main_window, name)
+        for name in _PROJECT_ATTRS
+        if hasattr(main_window, name)
+    }
+
+
+def _restore_open_project(main_window) -> None:
+    """Undo choices in the Load window that were not loaded.
+
+    Else the open project would be saved into the folder chosen there.
+    """
+    for name, value in vars(main_window).pop("_open_project", {}).items():
+        setattr(main_window, name, value)
 
 
 def _reset_dataset_state(main_window):

@@ -185,6 +185,7 @@ class MainWindow(
             self.tracking_path = None  # path to the tracking CSV file
             self.xml_path = None  # path to the XML file
             self.clt_parser = None  # clt_io.CLTParser class
+            self.tracking_units = "GlobalMicroMeter"
             self.segmentation_paths = (
                 []
             )  # list[str], segmentation folder(s) chosen in Analysis.

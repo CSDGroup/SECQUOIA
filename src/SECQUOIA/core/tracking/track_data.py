@@ -35,7 +35,7 @@ from SECQUOIA.core.segmentation.mask_selection import (
     rebuild_segmentation_layer_index,
     set_active_layers_from_header_buttons,
 )
-from SECQUOIA.core.tracking.clt_io import CLTParser
+from SECQUOIA.core.tracking.clt_io import CLTParser, clt_parser_for
 from SECQUOIA.core.tracking.numbering import _binary_tracknumbers
 from SECQUOIA.gui.curation_tree import update_list
 from SECQUOIA.utils.io_reload import read_with_reload
@@ -290,7 +290,7 @@ def _load_tracking_data(main_window) -> None:
             tracking_format=main_window.tracking_format,
         )
     elif main_window.tracking_format == "tTt":
-        main_window.clt_parser = CLTParser(main_window.xml_path)
+        main_window.clt_parser = clt_parser_for(main_window)
         df = main_window.clt_parser.load_folder(
             folder_exp=main_window.tracking_path,
             folder_seg="",
@@ -311,7 +311,7 @@ def load_position_tracking(main_window, position: int) -> pd.DataFrame:
     root = main_window.tracking_path
     fmt = main_window.tracking_format
     if fmt == "tTt":
-        parser = CLTParser(getattr(main_window, "xml_path", None))
+        parser = clt_parser_for(main_window)
         df = parser.load_folder(
             root,
             "",

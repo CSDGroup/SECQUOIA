@@ -507,6 +507,7 @@ def test_a_broken_clt_next_to_good_ones_keeps_the_data(reload_env, tmp_path):
     mw.tracking_format = "tTt"
     mw.tracking_path = str(clt_root)
     mw.xml_path = None
+    mw.tracking_units = "LocalPixel"
     mw.cp_tracking = False
 
     nav.reload_position_tracking(mw)
@@ -557,18 +558,42 @@ def test_a_failed_save_keeps_the_new_data(reload_env):
     assert mw._loading_in_progress is False
 
 
+@pytest.mark.parametrize("damaged", [False, True])
+def test_ttt_reload_in_micrometres_without_tat_is_refused(
+    reload_env, tmp_path, damaged
+):
+    """Else the micrometres would be read as pixels."""
+    mw, old, calls = reload_env
+    clt_root = tmp_path / "clt"
+    write_clt(clt_root, 2, 1)
+    mw.tracking_format = "tTt"
+    mw.tracking_path = str(clt_root)
+    mw.xml_path = str(tmp_path / "gone_TATexp.xml")
+    if damaged:
+        (tmp_path / "gone_TATexp.xml").write_text("<TATSet")
+    mw.tracking_units = "GlobalMicroMeter"
+
+    nav.reload_position_tracking(mw)
+
+    assert mw.track_df is old
+    assert [title for title, _ in calls["messages"]] == [
+        "TATexp.xml missing or unreadable"
+    ]
+
+
 def test_ttt_reload_lets_save_find_a_newly_added_cell_file(
     reload_env, tmp_path
 ):
     mw, _old, _calls = reload_env
     clt_root = tmp_path / "clt"
     write_clt(clt_root, 2, 1)
-    parser = CLTParser()
+    parser = CLTParser(local_pixel_units="LocalPixel")
     parser.load_folder(str(clt_root), "", False, dry_run=True)
     write_clt(clt_root, 2, 2)  # the user adds a new cell file
     mw.tracking_format = "tTt"
     mw.tracking_path = str(clt_root)
     mw.xml_path = None
+    mw.tracking_units = "LocalPixel"
     mw.cp_tracking = False
     mw.clt_parser = parser
 
@@ -608,6 +633,7 @@ def test_ttt_reload_drops_a_cell_whose_file_was_deleted(reload_env, tmp_path):
     mw.tracking_format = "tTt"
     mw.tracking_path = str(clt_root)
     mw.xml_path = None
+    mw.tracking_units = "LocalPixel"
     mw.cp_tracking = False
     (clt_root / f"{EXP}_p0002-002.clt").unlink()
 

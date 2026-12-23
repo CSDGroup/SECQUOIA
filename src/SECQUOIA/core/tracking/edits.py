@@ -26,6 +26,7 @@ from SECQUOIA.core.tracking.history import (
 )
 from SECQUOIA.core.tracking.identity import (
     _first_identification,
+    _highest_number_on_disk,
     _new_lineage_identity,
     _next_identification_after,
     _track_id_for_ident,
@@ -65,16 +66,17 @@ def on_new_id_clicked(main_window) -> None:
     df = getattr(main_window, "filtered_df", None)
     starting_fresh = df is None or df.empty
 
+    taken = _highest_number_on_disk(main_window)
     if starting_fresh:
-        next_id = _first_identification(main_window)
-        new_track_id = 1
+        new_track_id = taken + 1
+        next_id = _first_identification(main_window, new_track_id)
         base_cols = list(
             getattr(main_window, "track_df", pd.DataFrame()).columns
         )
         if "Identification" not in base_cols:
             base_cols.append("Identification")
     else:
-        derived = _next_identification_after(df.get("Identification"))
+        derived = _next_identification_after(df.get("Identification"), taken)
         if derived is None:
             return
         next_id, new_track_id = derived
@@ -317,7 +319,9 @@ def on_split_tree(main_window):
 
     _snapshot_for_undo(main_window)
 
-    new_ident, new_track_id = _new_lineage_identity(df, ident)
+    new_ident, new_track_id = _new_lineage_identity(
+        df, ident, _highest_number_on_disk(main_window)
+    )
 
     df_move = df.loc[move_index].copy()
     df_move["Identification"] = new_ident

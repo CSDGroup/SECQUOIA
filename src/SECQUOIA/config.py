@@ -265,6 +265,10 @@ class TOOLTIPSTEXT:
     USER: str = "Enter user initials in tTt format."
     EXPFOLDER: str = "Select your experiment folder in tTt format."
     TRACKINGFORMAT: str = "Select the tracking format input."
+    TRACKING_UNITS: str = (
+        "GlobalMicroMeter: converted to pixels with the TATexp.xml.\n"
+        "LocalPixel: used as pixels, no conversion."
+    )
     IMAGEFORMAT: str = "Select the image file format."
     TIME: str = "Provide the time interval between time points (in seconds)."
     MINTIME: str = "Define the minimum time point (start time point)."

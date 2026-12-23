@@ -53,7 +53,7 @@ from SECQUOIA.core.project_state import save_track_df
 from SECQUOIA.core.quantification import quantify
 from SECQUOIA.core.segmentation.mask_io import save_masks_incremental
 from SECQUOIA.core.segmentation.mask_selection import ensure_current_df_subset
-from SECQUOIA.core.tracking.clt_io import CLTParser
+from SECQUOIA.core.tracking.clt_io import clt_parser_for
 from SECQUOIA.core.tracking.history import _tracking_history_stacks
 from SECQUOIA.core.tracking.track_data import (
     DuplicateTrackingError,
@@ -414,6 +414,14 @@ def _read_new_tracking(main_window, position: int, tag: str):
     return rows, None
 
 
+def _tat_unusable(main_window) -> bool:
+    """True if a TATexp.xml is needed, but missing or not readable."""
+    try:
+        return clt_parser_for(main_window).lacks_tat
+    except (OSError, ValueError):
+        return True
+
+
 def reload_position_tracking(main_window) -> None:
     """Reload the current position's tracking files and quantify it again."""
     position = getattr(main_window, "current_position_number", None)
@@ -425,6 +433,16 @@ def reload_position_tracking(main_window) -> None:
         LOG.info("[Reload tracking] Skipped: no position or a load running.")
         return
     tag = f"p{int(position):04d}"
+    if main_window.tracking_format == "tTt" and _tat_unusable(main_window):
+        _show_reload_message(
+            main_window,
+            QMessageBox.Warning,
+            "TATexp.xml missing or unreadable",
+            f"Can't reload tracking for {tag}",
+            "The TATexp.xml is missing or can't be read. Add it and reopen "
+            "the project.",
+        )
+        return
     if not _confirm_reload(main_window, tag):
         return
 
@@ -541,9 +559,7 @@ def load_position(main_window: QWidget, direction: str) -> None:
 
     if main_window.tracking_format == "tTt":
         if getattr(main_window, "clt_parser", None) is None:
-            main_window.clt_parser = CLTParser(
-                getattr(main_window, "xml_path", None)
-            )
+            main_window.clt_parser = clt_parser_for(main_window)
             main_window.clt_parser.folder_exp = main_window.tracking_path
         main_window.clt_parser.export_quantifications_to_clt(
             df=main_window.filtered_df,
@@ -681,9 +697,7 @@ def switch_to_position_with_progress(
 
             if main_window.tracking_format == "tTt":
                 if getattr(main_window, "clt_parser", None) is None:
-                    main_window.clt_parser = CLTParser(
-                        getattr(main_window, "xml_path", None)
-                    )
+                    main_window.clt_parser = clt_parser_for(main_window)
                     main_window.clt_parser.folder_exp = (
                         main_window.tracking_path
                     )

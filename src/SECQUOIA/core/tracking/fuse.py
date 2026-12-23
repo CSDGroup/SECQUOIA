@@ -19,7 +19,10 @@ from SECQUOIA.core.tracking.history import (
     _snapshot_for_undo,
     _write_back_and_refresh,
 )
-from SECQUOIA.core.tracking.identity import _new_lineage_identity
+from SECQUOIA.core.tracking.identity import (
+    _highest_number_on_disk,
+    _new_lineage_identity,
+)
 from SECQUOIA.core.tracking.numbering import (
     _remap_from_to,
     _remap_tracknumbers,
@@ -179,7 +182,9 @@ def on_fuse_trees_clicked(main_window) -> None:
 
     _snapshot_for_undo(main_window)
 
-    new_ident, new_track_id = _new_lineage_identity(df, request.ident1)
+    new_ident, new_track_id = _new_lineage_identity(
+        df, request.ident1, _highest_number_on_disk(main_window)
+    )
     out = _graft_subtree(df, request, subtree, new_ident, new_track_id)
 
     occupied = sorted(

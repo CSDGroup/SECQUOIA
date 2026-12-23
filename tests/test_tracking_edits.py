@@ -16,6 +16,7 @@ from SECQUOIA.core.tracking import (
     on_remove_division_clicked,
     on_split_tree,
 )
+from SECQUOIA.core.tracking.clt_io import CLTParser
 from SECQUOIA.core.tracking.identity import _next_ident_like
 from SECQUOIA.core.tracking.numbering import (
     _is_desc,
@@ -320,6 +321,43 @@ def test_new_id_on_empty_frame_creates_the_first_identification(silence_ui):
     idents = main_window.track_df["Identification"].unique().tolist()
     assert idents == ["250615MA40-p0002-001"]
     assert len(main_window.track_df) == 6
+
+
+@pytest.mark.parametrize("nothing_loaded", [False, True])
+def test_new_id_skips_trees_that_are_only_on_disk(
+    silence_ui, tmp_path, nothing_loaded
+):
+    """A tree left out when loading keeps its number and its points."""
+    for name in ("250615MA40_p0002-007MA", "250615MA40_p0001-020MA"):
+        (tmp_path / f"{name}.clt").write_text("")
+    df = make_track_df()
+    main_window = make_main_window(df=df.iloc[0:0] if nothing_loaded else df)
+    main_window.tracking_format = "tTt"
+    main_window.clt_parser = CLTParser()
+    main_window.clt_parser.folder_exp = str(tmp_path)
+
+    on_new_id_clicked(main_window)
+
+    new = main_window.track_df.iloc[-1]
+    assert new["Identification"] == "250615MA40-p0002-008"
+    assert new["track_id"] == 8
+
+
+def test_new_id_sees_a_tree_added_while_the_project_is_open(
+    silence_ui, tmp_path
+):
+    (tmp_path / "250615MA40_p0002-002MA.clt").write_text("")
+    main_window = make_main_window()
+    main_window.tracking_format = "tTt"
+    main_window.clt_parser = CLTParser()
+    main_window.clt_parser.folder_exp = str(tmp_path)
+    main_window.clt_parser._index_existing_clt_files()
+    (tmp_path / "250615MA40_p0002-003MA.clt").write_text("")  # a colleague
+
+    on_new_id_clicked(main_window)
+
+    new = main_window.track_df.iloc[-1]
+    assert new["Identification"] == "250615MA40-p0002-004"
 
 
 # on_division_clicked
@@ -1174,6 +1212,12 @@ def test_remap_tracknumbers_preserves_missing_values():
     assert result[0] == 20
     assert pd.isna(result[1])
     assert result[2] == 40
+
+
+def test_new_lineage_identity_starts_above_the_numbers_on_disk():
+    assert tracking.identity._new_lineage_identity(
+        make_track_df(), IDENT_1, 7
+    ) == ("250615MA40-p0002-008", 8)
 
 
 def test_new_lineage_identity_uses_the_name_suffix():

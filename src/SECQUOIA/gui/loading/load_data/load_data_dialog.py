@@ -23,6 +23,10 @@ from SECQUOIA.gui.common.ui_utils import (
     widen_to_hint,
 )
 from SECQUOIA.gui.loading.experiment_paths import _update_load_button_enabled
+from SECQUOIA.gui.loading.load_data.load_data_reset import (
+    _remember_open_project,
+    _restore_open_project,
+)
 from SECQUOIA.gui.loading.load_data.load_data_summary import _update_summary
 from SECQUOIA.gui.loading.load_data.load_data_tabs import (
     build_channel_tab,
@@ -34,6 +38,15 @@ from SECQUOIA.gui.loading.load_data.load_data_theme import Theme, UiSize
 from SECQUOIA.gui.loading_pipeline import stop_position_preloader
 
 __all__ = ["load_data_window"]
+
+
+class _LoadWindow(QWidget):
+    """The window itself; closing it leaves the open project as it was."""
+
+    def closeEvent(self, event) -> None:
+        """Drop what was chosen but not loaded."""
+        _restore_open_project(self.parent())
+        super().closeEvent(event)
 
 
 def load_data_window(main_window: QWidget) -> None:
@@ -51,7 +64,8 @@ def load_data_window(main_window: QWidget) -> None:
             pass
         main_window.mask_no_window = None
 
-    w = QWidget(main_window)
+    _remember_open_project(main_window)
+    w = _LoadWindow(main_window)
     w.setWindowTitle("Load Experiment Data")
     w.setWindowModality(Qt.WindowModal)
     w.setWindowFlag(Qt.Tool, True)

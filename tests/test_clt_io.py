@@ -13,7 +13,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from SECQUOIA.core.tracking.clt_io import CLTParser
+from SECQUOIA.core.tracking.clt_io import CLTParser, clt_parser_for
 
 
 @pytest.fixture
@@ -584,7 +584,9 @@ class TestCorrectedTrackingPointExport:
         clt_parser.export_quantifications_to_clt(
             df, user="tester", t_offset=t_offset
         )
-        reloaded = CLTParser(None)
+        reloaded = CLTParser(
+            None, local_pixel_units=clt_parser.local_pixel_units
+        )
         reloaded.tat = clt_parser.tat
         return folder, reloaded.load_folder(str(folder), str(folder), False)
 
@@ -646,9 +648,8 @@ class TestCorrectedTrackingPointExport:
             folder, self.IDENT
         )
 
-    def test_without_tat_the_pixels_are_written_as_they_are(
-        self, tmp_path, parser
-    ):
+    def test_without_tat_the_pixels_are_written_as_they_are(self, tmp_path):
+        parser = CLTParser(local_pixel_units="LocalPixel")
         _, out = self.load_correct_export(tmp_path, parser, {(3, 4): (7, 8)})
 
         assert self.point(out, 3, 4) == (7, 8)
@@ -674,3 +675,300 @@ class TestCorrectedTrackingPointExport:
         df.loc[gap, ["XMorphology", "YMorphology"]] = (9.0, 9.0)
 
         assert tat_parser._patch_tracking_xy(text, df) == text
+
+
+class TestTrackingUnits:
+    """How the Units label and the LocalPixel setting are read and written."""
+
+    IDENT = "exp_p0002-001"
+
+    def clt(self, tmp_path, units, x, y, name=None):
+        """One one-point tree labelled `units` (None: no label)."""
+        label = f' Units="{units}"' if units else ""
+        text = (
+            f"%% TrackingData{label}\n"
+            "\t% Columns\n\t\t% Frame\n\t\t\tTimePoint\n"
+            "\t\t\tFieldOfView\n\t\t\tZIndex\n\t\t\tImagingChannel\n"
+            "\t\t% Data\n\t\t\tdouble x\n\t\t\tdouble y\n"
+            '\t% Cell id=1 cellFate=""\n'
+            f"\t\t1;2;1;0;{x};{y}\n"
+        )
+        folder = tmp_path / "experiment"
+        folder.mkdir(exist_ok=True)
+        path = folder / f"{name or self.IDENT}.clt"
+        path.write_text(text)
+        return str(folder), str(path)
+
+    def parser(self, tmp_path, units="GlobalMicroMeter", tat=True):
+        xml = tmp_path / "TATexp.xml"
+        xml.write_text(TAT_XML)
+        return CLTParser(str(xml) if tat else None, local_pixel_units=units)
+
+    def xy(self, df):
+        return df["XMorphology"].tolist(), df["YMorphology"].tolist()
+
+    @pytest.mark.parametrize(
+        ("label", "choice", "expected"),
+        [
+            ("GlobalMicroMeter", "GlobalMicroMeter", ([100], [200])),
+            ("GlobalMicroMeter", "LocalPixel", ([100], [200])),
+            ("LocalPixel", "GlobalMicroMeter", ([100], [200])),
+            ("LocalPixel", "LocalPixel", ([1050], [2100])),
+            (None, "GlobalMicroMeter", ([100], [200])),
+            (None, "LocalPixel", ([1050], [2100])),
+        ],
+    )
+    def test_reading(self, tmp_path, label, choice, expected):
+        folder, _ = self.clt(tmp_path, label, 1050, 2100)
+
+        df = self.parser(tmp_path, choice).load_folder(folder, "", False)
+
+        assert self.xy(df) == expected
+
+    def test_the_default_is_the_old_behaviour(self, tmp_path):
+        """No choice given: LocalPixel files are converted, as before."""
+        folder, _ = self.clt(tmp_path, "LocalPixel", 1050, 2100)
+        xml = tmp_path / "TATexp.xml"
+        xml.write_text(TAT_XML)
+
+        df = CLTParser(str(xml)).load_folder(folder, "", False)
+
+        assert self.xy(df) == ([100], [200])
+
+    @pytest.mark.parametrize("choice", ["GlobalMicroMeter", "LocalPixel"])
+    def test_without_tat_nothing_is_converted(self, tmp_path, choice):
+        folder, _ = self.clt(tmp_path, "LocalPixel", 30, 40)
+
+        df = self.parser(tmp_path, choice, tat=False).load_folder(
+            folder, "", False
+        )
+
+        assert self.xy(df) == ([30.0], [40.0])
+
+    def test_without_tat_micrometre_files_are_skipped(self, tmp_path):
+        """LocalPixel without TAT: pixel files load, GlobalMicroMeter can't."""
+        folder, _ = self.clt(tmp_path, "GlobalMicroMeter", 1050, 2100)
+        self.clt(tmp_path, "LocalPixel", 30, 40, name="exp_p0002-002")
+        parser = self.parser(tmp_path, "LocalPixel", tat=False)
+
+        df = parser.load_folder(folder, "", False)
+
+        assert self.xy(df) == ([30.0], [40.0])
+        assert parser.units_found == {"GlobalMicroMeter": 1, "LocalPixel": 1}
+
+    def test_without_tat_a_micrometre_file_is_not_patched(self, tmp_path):
+        _, path = self.clt(tmp_path, "GlobalMicroMeter", 1050, 2100)
+        with open(path, encoding="utf-8") as fh:
+            text = fh.read()
+        df = pd.DataFrame(
+            {
+                "TrackNumber": [1],
+                "t": [0],
+                "Position": [2],
+                "XMorphology": [5.0],
+                "YMorphology": [6.0],
+            }
+        )
+
+        parser = self.parser(tmp_path, "LocalPixel", tat=False)
+
+        assert parser._patch_tracking_xy(text, df) == text
+
+    def test_one_experiment_can_mix_labels(self, tmp_path):
+        folder, _ = self.clt(tmp_path, "GlobalMicroMeter", 1050, 2100)
+        self.clt(tmp_path, "LocalPixel", 30, 40, name="exp_p0002-002")
+
+        df = self.parser(tmp_path, "LocalPixel").load_folder(folder, "", False)
+
+        got = sorted(zip(*self.xy(df), strict=True))
+        assert got == [(30, 40), (100, 200)]
+
+    def test_counts_the_labels_found(self, tmp_path):
+        folder, _ = self.clt(tmp_path, "LocalPixel", 1050, 2100)
+        self.clt(tmp_path, "LocalPixel", 1050, 2100, name="exp_p0002-002")
+        self.clt(tmp_path, None, 1050, 2100, name="exp_p0002-003")
+        parser = self.parser(tmp_path)
+
+        parser.load_folder(folder, "", False)
+
+        assert parser.units_found == {"LocalPixel": 2, "no label": 1}
+
+    def test_an_unknown_choice_falls_back_to_micrometres(self, tmp_path):
+        assert self.parser(tmp_path, "nonsense").local_pixel_units == (
+            "GlobalMicroMeter"
+        )
+
+    def test_the_window_helper_passes_the_choice(self, tmp_path):
+        xml = tmp_path / "TATexp.xml"
+        xml.write_text(TAT_XML)
+
+        class Window:
+            xml_path = str(xml)
+            tracking_units = "LocalPixel"
+
+        parser = clt_parser_for(Window())
+
+        assert parser.tat is not None
+        assert parser.local_pixel_units == "LocalPixel"
+
+    def test_the_window_helper_defaults_to_micrometres(self):
+        assert clt_parser_for(object()).local_pixel_units == (
+            "GlobalMicroMeter"
+        )
+
+    def move(self, tmp_path, label, choice, x, y, to):
+        """Load one tree, move its point to pixel `to`, export, return line."""
+        folder, path = self.clt(tmp_path, label, x, y)
+        parser = self.parser(tmp_path, choice)
+        df = parser.load_folder(folder, "", False)
+        df[["XMorphology", "YMorphology"]] = to
+        parser.export_quantifications_to_clt(df, user="tester")
+        with open(path, encoding="utf-8") as fh:
+            text = fh.read()
+        return text, parser.load_folder(folder, "", False)
+
+    def test_a_moved_point_of_a_pixel_read_file_is_written_as_pixels(
+        self, tmp_path
+    ):
+        text, again = self.move(
+            tmp_path, "LocalPixel", "LocalPixel", 30, 40, (31, 42)
+        )
+
+        assert "\t\t1;2;1;0;31;42" in text
+        assert 'Units="LocalPixel"' in text
+        assert self.xy(again) == ([31], [42])
+
+    def test_a_moved_point_of_a_micrometre_read_file_is_written_as_um(
+        self, tmp_path
+    ):
+        text, again = self.move(
+            tmp_path, "LocalPixel", "GlobalMicroMeter", 1050, 2100, (102, 204)
+        )
+
+        assert "\t\t1;2;1;0;1051;2102" in text
+        assert 'Units="LocalPixel"' in text  # header left as tTt wrote it
+        assert self.xy(again) == ([102], [204])
+
+    def test_a_moved_point_of_a_globalmicrometer_file_is_written_as_um(
+        self, tmp_path
+    ):
+        """Even with LocalPixel chosen: the file is micrometres."""
+        text, again = self.move(
+            tmp_path, "GlobalMicroMeter", "LocalPixel", 1050, 2100, (102, 204)
+        )
+
+        assert "\t\t1;2;1;0;1051;2102" in text
+        assert self.xy(again) == ([102], [204])
+
+    # Writing: a new file
+    @pytest.mark.parametrize(
+        ("choice", "row"),
+        [
+            ("GlobalMicroMeter", "1;2;1;0;1050;2100"),
+            ("LocalPixel", "1;2;1;0;100;200"),
+        ],
+    )
+    def test_a_new_tree_has_the_selected_units(self, tmp_path, choice, row):
+        parser = self.parser(tmp_path, choice)
+        df = track_frame(self.IDENT)
+        folder = write_clt(tmp_path, parser, df, self.IDENT)
+
+        text = parser._new_clt_text(df, "tester")
+        back = self.parser(tmp_path, choice).load_folder(folder, "", False)
+
+        assert f'%% TrackingData Units="{choice}"' in text
+        assert f"\t\t{row}\n" in text
+        assert self.xy(back) == self.xy(df)
+
+    def test_a_new_tree_next_to_localpixel_files_is_globalmicrometer(
+        self, tmp_path
+    ):
+        """The selection decides, not the label of the files around it."""
+        folder, _ = self.clt(tmp_path, "LocalPixel", 1050, 2100)
+        parser = self.parser(tmp_path, "GlobalMicroMeter")
+        df = parser.load_folder(folder, "", False)
+        df["Identification"] = "exp_p0002-009"
+
+        parser.export_quantifications_to_clt(df, user="MA")
+
+        with open(parser.clt_paths_by_ident["exp_p0002-009"]) as fh:
+            text = fh.read()
+        assert parser.declared_units(text) == "GlobalMicroMeter"
+
+    def test_a_new_tree_keeps_the_pixel_at_large_stage_coordinates(
+        self, tmp_path
+    ):
+        """Values above 100000 um need more than six digits."""
+        xml = tmp_path / "TATexp.xml"
+        xml.write_text(
+            TAT_XML.replace('value="0.5"', 'value="0.325"').replace(
+                'posX="1000" posY="2000"', 'posX="123456.789" posY="98765.4"'
+            )
+        )
+        parser = CLTParser(str(xml))
+        df = track_frame(self.IDENT)
+        df["XMorphology"] = [100.0 + i for i in range(len(df))]
+        folder = write_clt(tmp_path, parser, df, self.IDENT)
+
+        back = parser.load_folder(folder, "", False)
+
+        assert self.xy(back) == self.xy(df)
+
+    def test_nothing_is_written_before_run(self, tmp_path):
+        folder, path = self.clt(tmp_path, "LocalPixel", 1050, 2100)
+        with open(path) as fh:
+            before = fh.read()
+        parser = self.parser(tmp_path, "LocalPixel")
+        parser.folder_exp = folder
+
+        parser.export_quantifications_to_clt(None, user="MA")
+
+        with open(path) as fh:
+            assert fh.read() == before
+
+    def test_a_position_missing_from_the_tat_is_named(self, tmp_path):
+        folder, _ = self.clt(tmp_path, "GlobalMicroMeter", 1050, 2100)
+        parser = self.parser(tmp_path, "GlobalMicroMeter")
+        del parser.tat.pos_map[2]
+
+        with pytest.raises(ValueError, match="for position 2"):
+            parser.load_folder(folder, "", False)
+
+    def test_a_new_tree_needs_its_position_in_the_tat(self, tmp_path):
+        parser = self.parser(tmp_path, "GlobalMicroMeter")
+        del parser.tat.pos_map[2]
+        parser.folder_exp = str(tmp_path)
+
+        parser.export_quantifications_to_clt(
+            track_frame(self.IDENT), user="MA"
+        )
+
+        assert list(tmp_path.rglob("*.clt")) == []
+
+    def test_micrometres_without_tat_leave_the_files_unchanged(self, tmp_path):
+        folder, path = self.clt(tmp_path, "LocalPixel", 1050, 2100)
+        df = self.parser(tmp_path, "GlobalMicroMeter").load_folder(
+            folder, "", False
+        )
+        new = df.assign(Identification="exp_p0002-009")
+        with open(path) as fh:
+            before = fh.read()
+        parser = CLTParser(None, local_pixel_units="GlobalMicroMeter")
+        parser.folder_exp = folder
+
+        parser.export_quantifications_to_clt(
+            pd.concat([df, new], ignore_index=True), user="MA"
+        )
+
+        with open(path) as fh:
+            assert fh.read() == before
+        parser._index_existing_clt_files()
+        assert len(parser.clt_paths) == 1
+
+    def test_a_new_tree_without_tat_is_pixels_labelled_so(self, tmp_path):
+        parser = self.parser(tmp_path, tat=False)
+
+        text = parser._new_clt_text(track_frame(self.IDENT), "tester")
+
+        assert '%% TrackingData Units="LocalPixel"' in text
+        assert "\t\t1;2;1;0;100;200" in text
