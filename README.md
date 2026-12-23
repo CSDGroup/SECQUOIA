@@ -6,6 +6,7 @@
 [![Python Version](https://img.shields.io/badge/python-3.10%20%7C%203.11%20%7C%203.12%20%7C%203.13-green)](https://python.org)
 [![tests](https://github.com/CSDGroup/SECQUOIA/actions/workflows/test_and_deploy.yml/badge.svg)](https://github.com/CSDGroup/SECQUOIA/actions/workflows/test_and_deploy.yml)
 [![codecov](https://codecov.io/gh/CSDGroup/SECQUOIA/graph/badge.svg?token=31LKUWNL1A)](https://codecov.io/gh/CSDGroup/SECQUOIA)
+[![DOI](https://img.shields.io/badge/DOI-10.1016%2Fj.softx.2026.103338-blue)](https://doi.org/10.1016/j.softx.2026.103338)
 [![Copier](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/copier-org/copier/master/img/badge/badge-grayscale-inverted-border-purple.json)](https://github.com/copier-org/copier)
 
 **SECQUOIA** (**SE**gmentation, **C**uration, **QU**antification, and **O**utlier detection for **I**maging **A**nalysis) is a graphical user interface (GUI) for quantifying time lapse imaging datasets. It combines the following steps in one tool:
@@ -30,6 +31,7 @@
 - [Cytometric analysis](#cytometric-analysis)
 - [Performance measurement](#performance-measurement-for-developers)
 - [Ground truth annotation](#ground-truth-annotation-for-developers)
+- [Citation](#citation)
 - [Contributing](#contributing)
 - [License](#license)
 - [Issues](#issues)
@@ -240,6 +242,23 @@ Developers can record how long loading takes and how much memory SECQUOIA uses, 
 ## Ground truth annotation (for developers)
 
 Developers can score the mask-to-track linking against hand-checked annotations. See [ground truth annotation](docs/ground-truth-annotation.md).
+
+## Citation
+
+```
+@article{10.1016/j.softx.2026.103338,
+    doi = {10.1016/j.softx.2026.103338},
+    author = {Auler, Markus AND Schirmacher, Daniel AND Schroeder, Timm},
+    journal = {SoftwareX},
+    publisher = {Elsevier},
+    title = {SECQUOIA: an open-source GUI for unifying time lapse segmentation, tracking, multi-mask and -channel arithmetics, error detection and curation},
+    year = {2027},
+    month = {02},
+    volume = {37},
+    url = {https://doi.org/10.1016/j.softx.2026.103338},
+    pages = {103338},
+}
+```
 
 ## Contributing
 
