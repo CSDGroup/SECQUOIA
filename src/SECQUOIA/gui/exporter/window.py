@@ -568,17 +568,14 @@ class _Window:
         settings_scroll.setWidgetResizable(True)
         settings_scroll.setFrameShape(QFrame.NoFrame)
         settings_scroll.setWidget(settings)
-        # Right-to-left puts the bar on the left; the settings stay as they are
         settings_scroll.setLayoutDirection(Qt.RightToLeft)
         settings.setLayoutDirection(Qt.LeftToRight)
-        # macOS would otherwise hide the bar and draw it over the settings
         use_fusion_widget_style(settings_scroll.verticalScrollBar())
         wheel_guard = WheelGuard(settings_scroll)
         for kind in (QAbstractSpinBox, QComboBox):
             for control in settings.findChildren(kind):
                 control.installEventFilter(wheel_guard)
 
-        # The export row stays below the scroll area, so it is always visible
         left_wrap = QWidget()
         left_v = QVBoxLayout(left_wrap)
         left_v.setContentsMargins(6, 6, 6, 6)
