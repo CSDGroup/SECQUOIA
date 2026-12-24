@@ -47,15 +47,8 @@ def _summary_tracking_info(main_window):
 
 
 def _summary_tracking_units(main_window):
-    """The tTt tracking units, with what the files declare once loaded."""
-    units = getattr(main_window, "tracking_units", None) or UNITS_UM
-    found = getattr(
-        getattr(main_window, "clt_parser", None), "units_found", {}
-    )
-    if found:
-        files = ", ".join(f"{n} {u}" for u, n in sorted(found.items()))
-        return f"{units} (in the .clt files: {files})"
-    return units
+    """The selected tTt tracking units."""
+    return getattr(main_window, "tracking_units", None) or UNITS_UM
 
 
 def _summary_time_range(main_window):

@@ -103,7 +103,7 @@ def _show_units_in_use(main_window) -> None:
 
 
 def _show_tracking_units_note(main_window) -> None:
-    """Show next to the units dropdown what the loaded .clt files declare."""
+    """Say next to the units dropdown what a missing TATexp.xml means."""
     note = getattr(main_window, "tracking_units_note", None)
     if not is_widget_alive(note):
         return
@@ -111,18 +111,16 @@ def _show_tracking_units_note(main_window) -> None:
         getattr(main_window, "clt_parser", None), "units_found", {}
     )
     text = ""
-    if getattr(main_window, "_tracks_read_in_dialog", False):
-        if found:
-            files = ", ".join(f"{n} {u}" for u, n in sorted(found.items()))
-            text = f"In the .clt files: {files}"
-        if not getattr(main_window, "xml_path", None):
-            skipped = found.get(UNITS_UM, 0)
-            text = (
-                f"No TATexp.xml: {skipped} .clt file(s) not loaded"
-                if skipped
-                else f"No TATexp.xml: read as pixels. {text}"
-            )
-    note.setText(text.strip())
+    if getattr(main_window, "_tracks_read_in_dialog", False) and not getattr(
+        main_window, "xml_path", None
+    ):
+        skipped = found.get(UNITS_UM, 0)
+        text = (
+            f"No TATexp.xml: {skipped} .clt file(s) not loaded"
+            if skipped
+            else "No TATexp.xml: read as pixels"
+        )
+    note.setText(text)
     note.setVisible(bool(text))
 
 
