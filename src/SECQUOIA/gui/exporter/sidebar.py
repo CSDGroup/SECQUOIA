@@ -173,6 +173,12 @@ class _Sidebar:
             main_window.sel_sisters_chk.setChecked(
                 bool(p.get("show_sisters", False))
             )
+            centre = main_window.sel_centre_combo
+            centre.clear()
+            centre.addItem("Track point", 0)
+            for i in range(1, self._mask_count(main_window) + 1):
+                centre.addItem(f"Mask {i}", i)
+            centre.setCurrentIndex(max(0, centre.findData(p["centre_mask"])))
             self._populate_cell_combo(main_window)
             main_window.adv_cell_label_chk.setChecked(
                 bool(p.get("show_cell_labels", False))
@@ -364,6 +370,13 @@ class _Sidebar:
             lambda v: self._set_mask_style(main_window, "contour_px", int(v))
         )
         bind_chk(main_window.sel_sisters_chk, "show_sisters")
+        main_window.sel_centre_combo.activated.connect(
+            lambda *_: self._sidebar_apply_int(
+                main_window,
+                "centre_mask",
+                main_window.sel_centre_combo.currentData(),
+            )
+        )
         bind_chk(main_window.adv_cell_label_chk, "show_cell_labels")
         bind_spin(main_window.adv_cell_label_spin, "cell_label_size")
         main_window.adv_mask_combo.toggled.connect(

@@ -45,7 +45,7 @@ The `TATexp.xml` file contains:
 - Channel information
 - Other metadata
 
-Some of this information is parsed during the [loading window](/docs/loading-window.md) in SECQUOIA. The `TATexp.xml` file must be located in the experiment folder. This file is only needed when `tTt` is selected as the tracking format and is automatically produced when using the [8-bit converter](https://bsse.ethz.ch/csd/software/ttt-and-qtfy.html).
+Some of this information is parsed during the [loading window](/docs/loading-window.md) in SECQUOIA. The `TATexp.xml` file must be located in the experiment folder. This file is only needed when `tTt` is selected as the tracking format and is automatically produced when using the [8-bit converter](https://bsse.ethz.ch/csd/software/ttt-and-qtfy.html). It is optional when the tracking units are set to `LocalPixel`.
 
 ## Import real time from `image.csv` (optional)
 

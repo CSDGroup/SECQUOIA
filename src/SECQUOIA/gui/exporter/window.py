@@ -11,6 +11,7 @@ from qtpy.QtCore import (
     QTimer,
 )
 from qtpy.QtWidgets import (
+    QAbstractSpinBox,
     QCheckBox,
     QComboBox,
     QDoubleSpinBox,
@@ -32,8 +33,13 @@ from qtpy.QtWidgets import (
 )
 
 from SECQUOIA.config import EXPORT, LINKS, TOOLTIPSTEXT
-from SECQUOIA.gui.common.ui_utils import make_help_button, use_fusion_combos
-from SECQUOIA.gui.exporter.common import CheckCombo
+from SECQUOIA.gui.common.ui_utils import (
+    ContentWidthScrollArea,
+    make_help_button,
+    use_fusion_combos,
+    use_fusion_widget_style,
+)
+from SECQUOIA.gui.exporter.common import CheckCombo, WheelGuard
 from SECQUOIA.utils.timing import current_t_range as _current_t_range
 
 LOG = logging.getLogger(__name__)
@@ -90,7 +96,7 @@ class _Window:
 
         # LEFT SIDEBAR
         sidebar = QVBoxLayout()
-        sidebar.setContentsMargins(6, 6, 6, 6)
+        sidebar.setContentsMargins(6, 0, 0, 0)
         sidebar.setSpacing(14)
         main_window.identification_input = QLineEdit()
         main_window.identification_input.setVisible(False)
@@ -216,6 +222,12 @@ class _Window:
             (QLabel("Show sisters:"), main_window.sel_sisters_chk)
         ):
             w.setToolTip(TOOLTIPSTEXT.SISTERS_CHK)
+            ls.addWidget(w, 2, col)
+        main_window.sel_centre_combo = QComboBox()
+        for col, w in enumerate(
+            (QLabel("Centre on:"), main_window.sel_centre_combo), start=2
+        ):
+            w.setToolTip(TOOLTIPSTEXT.CENTRE_COMBO)
             ls.addWidget(w, 2, col)
         sidebar.addWidget(grp_sel)
 
@@ -464,7 +476,6 @@ class _Window:
         main_window.export_btn = QPushButton("Export")
         main_window.export_btn.setToolTip(TOOLTIPSTEXT.EXPORT_BTN)
         le.addWidget(main_window.export_btn)
-        sidebar.addWidget(grp_export)
 
         # Presets
         grp_presets, box_presets, lp = self._make_section(
@@ -550,9 +561,27 @@ class _Window:
             _canvas_context_menu
         )
 
+        settings = QWidget()
+        settings.setLayout(sidebar)
+        settings.setMinimumWidth(600)
+        settings_scroll = ContentWidthScrollArea()
+        settings_scroll.setWidgetResizable(True)
+        settings_scroll.setFrameShape(QFrame.NoFrame)
+        settings_scroll.setWidget(settings)
+        settings_scroll.setLayoutDirection(Qt.RightToLeft)
+        settings.setLayoutDirection(Qt.LeftToRight)
+        use_fusion_widget_style(settings_scroll.verticalScrollBar())
+        wheel_guard = WheelGuard(settings_scroll)
+        for kind in (QAbstractSpinBox, QComboBox):
+            for control in settings.findChildren(kind):
+                control.installEventFilter(wheel_guard)
+
         left_wrap = QWidget()
-        left_wrap.setLayout(sidebar)
-        left_wrap.setMinimumWidth(600)
+        left_v = QVBoxLayout(left_wrap)
+        left_v.setContentsMargins(6, 6, 6, 6)
+        left_v.setSpacing(14)
+        left_v.addWidget(settings_scroll, 1)
+        left_v.addWidget(grp_export)
         right_wrap = QWidget()
         right_wrap.setLayout(right_v)
         root_h.addWidget(left_wrap, 0)
@@ -726,7 +755,26 @@ class _Window:
 
         self._update_all_previews(main_window)
         self._refresh_scene_rect(main_window)
-        main_window.gif_window.adjustSize()
+        self._fit_window_to_settings(main_window.gif_window, settings_scroll)
+
+    @staticmethod
+    def _fit_window_to_settings(window, scroll):
+        """Open large enough for all settings, but never beyond the screen."""
+        scroll.setMinimumWidth(scroll.sizeHint().width())
+        window.adjustSize()
+        chrome = window.height() - scroll.viewport().height()
+        avail = window.screen().availableGeometry()
+        height = min(
+            scroll.widget().sizeHint().height() + chrome,
+            int(avail.height() * 0.9),
+        )
+        width = min(window.sizeHint().width(), int(avail.width() * 0.9))
+        window.resize(width, height)
+        frame = window.frameGeometry()
+        window.move(
+            max(avail.left(), min(frame.x(), avail.right() - frame.width())),
+            max(avail.top(), min(frame.y(), avail.bottom() - frame.height())),
+        )
 
     def _scene_items_bbox(self, main_window):
         """Compute bounding box of all panel tiles in the scene."""

@@ -265,6 +265,10 @@ class TOOLTIPSTEXT:
     USER: str = "Enter user initials in tTt format."
     EXPFOLDER: str = "Select your experiment folder in tTt format."
     TRACKINGFORMAT: str = "Select the tracking format input."
+    TRACKING_UNITS: str = (
+        "GlobalMicroMeter: converted to pixels with the TATexp.xml.\n"
+        "LocalPixel: used as pixels, no conversion."
+    )
     IMAGEFORMAT: str = "Select the image file format."
     TIME: str = "Provide the time interval between time points (in seconds)."
     MINTIME: str = "Define the minimum time point (start time point)."
@@ -628,6 +632,9 @@ class TOOLTIPSTEXT:
     )
     SISTERS_CHK: str = (
         "Draw the sister of the followed cell after each division."
+    )
+    CENTRE_COMBO: str = (
+        "Centre the crop on this mask. If the mask is missing, the track point is used."
     )
     BLACK_SPIN: str = "Black point (0–255)."
     WHITE_SPIN: str = "White point (0–255)."

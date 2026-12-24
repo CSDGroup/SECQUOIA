@@ -43,7 +43,7 @@ class _BWInspector:
         )
         if row is None:
             raise ValueError("No track data for current time.")
-        x, y = self._extract_centroid(row)
+        x, y = self._extract_centroid(row, st["centre_mask"])
         crop_w = int(main_window.crop_full_x_input.value())
         crop_h = int(main_window.crop_full_y_input.value())
         left, top, right, bottom = self._compute_crop_box(

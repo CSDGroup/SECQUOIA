@@ -85,6 +85,7 @@ from SECQUOIA.gui.outlier.reset import reset_outlier_state
 from SECQUOIA.gui.position_navigation import (
     load_position,
     open_position_window,
+    reload_position_tracking,
 )
 from SECQUOIA.gui.position_preload import PreloadStatusBar
 from SECQUOIA.gui.track_selection import handle_item_click
@@ -184,6 +185,7 @@ class MainWindow(
             self.tracking_path = None  # path to the tracking CSV file
             self.xml_path = None  # path to the XML file
             self.clt_parser = None  # clt_io.CLTParser class
+            self.tracking_units = "GlobalMicroMeter"
             self.segmentation_paths = (
                 []
             )  # list[str], segmentation folder(s) chosen in Analysis.
@@ -856,6 +858,16 @@ class MainWindow(
         self.action_tracks_ids.setChecked(bool(cfg.show_track_ids))
         self.action_tracks_ids.toggled.connect(self.on_toggle_tracks_ids)
         tracking_menu.addAction(self.action_tracks_ids)
+
+        # Reload tracking for the current position
+        tracking_menu.addSeparator()
+        self.action_reload_tracking = QAction(self)
+        self.action_reload_tracking.triggered.connect(
+            partial(reload_position_tracking, self)
+        )
+        tracking_menu.addAction(self.action_reload_tracking)
+        tracking_menu.aboutToShow.connect(self._update_reload_tracking_text)
+        self._update_reload_tracking_text()
 
         # Dynamics plot submenu
         dynamics_plots_menu = QMenu("Dynamics plots", self)

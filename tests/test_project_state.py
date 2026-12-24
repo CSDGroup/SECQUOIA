@@ -186,6 +186,11 @@ class TestSaveProjectState:
         )
         assert os.path.isfile(saved_window.project_state_path)
 
+    def test_the_metadata_records_the_tracking_units(self, saved_window):
+        data = read_project_json(saved_window.project_state_path)
+
+        assert data["tracking_units"] == "GlobalMicroMeter"
+
     def test_the_metadata_records_the_experiment(self, saved_window):
         with open(saved_window.project_state_path) as f:
             state = json.load(f)
@@ -328,6 +333,54 @@ class TestLoadProjectState:
 
         assert target.clt_parser is not None
         assert target.clt_parser.folder_exp == saved_window.tracking_path
+
+    def test_a_project_saved_before_tracking_units_reads_micrometres(
+        self, fake_main_window, saved_window
+    ):
+        path = saved_window.project_state_path
+        data = read_project_json(path)
+        del data["tracking_units"]
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(data, fh)
+
+        target = self.loaded(fake_main_window, saved_window)
+
+        assert target.tracking_units == "GlobalMicroMeter"
+        assert target.clt_parser.local_pixel_units == "GlobalMicroMeter"
+
+    def test_restores_the_tracking_units(self, fake_main_window, saved_window):
+        saved_window.tracking_units = "LocalPixel"
+        save_project_state(saved_window)
+
+        target = self.loaded(fake_main_window, saved_window)
+
+        assert target.tracking_units == "LocalPixel"
+        assert target.clt_parser.local_pixel_units == "LocalPixel"
+
+    @pytest.mark.parametrize("damaged", [False, True])
+    @pytest.mark.parametrize(
+        ("units", "messages"),
+        [("GlobalMicroMeter", ["warning"]), ("LocalPixel", [])],
+    )
+    def test_says_when_micrometres_have_no_tat(
+        self,
+        fake_main_window,
+        saved_window,
+        experiment,
+        silence_modals,
+        units,
+        messages,
+        damaged,
+    ):
+        saved_window.tracking_units = units
+        save_project_state(saved_window)
+        if damaged:
+            (experiment / "exp_TATexp.xml").write_text("<TATSet")
+
+        target = self.loaded(fake_main_window, saved_window)
+
+        assert silence_modals == messages
+        assert target.clt_parser.tat is None
 
     def test_records_where_it_was_loaded_from(
         self, fake_main_window, saved_window

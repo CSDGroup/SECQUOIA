@@ -100,15 +100,21 @@ class TestTATParserFromXml:
         assert "TATSettings" in parser.extras
 
     def test_rejects_a_document_that_is_not_a_tatexp_file(self, xml_path):
-        with pytest.raises(ValueError, match="TATSettings"):
+        with pytest.raises(ValueError, match="not a valid TATexp file"):
             TATParser.from_xml(xml_path(tat_xml(root_tag="SomethingElse")))
 
-    def test_rejects_a_missing_pixel_scale(self, xml_path):
-        with pytest.raises(ValueError, match="MicrometerPerPixel"):
-            TATParser.from_xml(xml_path(tat_xml(um_per_px="not a number")))
+    @pytest.mark.parametrize("text", ["", "<TATSettings><Micro"])
+    def test_says_when_the_file_is_damaged_or_empty(self, xml_path, text):
+        with pytest.raises(ValueError, match="damaged or empty"):
+            TATParser.from_xml(xml_path(text))
+
+    @pytest.mark.parametrize("value", ["not a number", "", "0", "nan"])
+    def test_rejects_a_missing_pixel_scale(self, xml_path, value):
+        with pytest.raises(ValueError, match="micrometre-per-pixel"):
+            TATParser.from_xml(xml_path(tat_xml(um_per_px=value)))
 
     def test_rejects_a_document_with_no_channels(self, xml_path):
-        with pytest.raises(ValueError, match="WLInfo"):
+        with pytest.raises(ValueError, match="no channels"):
             TATParser.from_xml(xml_path(tat_xml(wavelengths="")))
 
     def test_rejects_channels_of_differing_size(self, xml_path):
@@ -121,7 +127,7 @@ class TestTATParserFromXml:
               <WLInfo Name="2" Comment="b" width="200" height="80" />
             </WavelengthInformation>
         """
-        with pytest.raises(ValueError, match="identical width/height"):
+        with pytest.raises(ValueError, match="different image sizes"):
             TATParser.from_xml(xml_path(tat_xml(wavelengths=mismatched)))
 
     def test_rejects_a_channel_without_a_size(self, xml_path):
@@ -130,11 +136,11 @@ class TestTATParserFromXml:
               <WLInfo Name="1" Comment="a" />
             </WavelengthInformation>
         """
-        with pytest.raises(ValueError, match="numeric 'width' and 'height'"):
+        with pytest.raises(ValueError, match="no image size"):
             TATParser.from_xml(xml_path(tat_xml(wavelengths=sizeless)))
 
     def test_rejects_a_document_with_no_usable_positions(self, xml_path):
-        with pytest.raises(ValueError, match="PositionData"):
+        with pytest.raises(ValueError, match="no position coordinates"):
             TATParser.from_xml(xml_path(tat_xml(positions="")))
 
     def test_skips_incomplete_position_entries(self, xml_path):

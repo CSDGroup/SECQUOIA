@@ -30,7 +30,7 @@ from SECQUOIA.config import IORELOAD, TOOLTIPSTEXT
 from SECQUOIA.core.memmap_store import cleanup_memmaps
 from SECQUOIA.core.project_state import save_project_state, save_track_df
 from SECQUOIA.core.segmentation.mask_io import save_masks_incremental
-from SECQUOIA.core.tracking.clt_io import CLTParser
+from SECQUOIA.core.tracking.clt_io import clt_parser_for
 from SECQUOIA.gui.cell_inspector.integration import detach_cell_inspector
 from SECQUOIA.gui.common.help import HelpDocs, HelpPopup
 from SECQUOIA.gui.common.messages import (
@@ -139,6 +139,14 @@ class WindowLifecycle:
                         break
         self._lineage_time_line = None
 
+    def _update_reload_tracking_text(self) -> None:
+        """Name the current position in the reload tracking menu entry."""
+        pos = getattr(self, "current_position_number", None)
+        where = f"p{int(pos):04d}" if pos is not None else "this position"
+        self.action_reload_tracking.setText(
+            f"Reload tracking for {where} (Ctrl+Shift+U)"
+        )
+
     def on_toggle_time_marker(self, checked: bool) -> None:
         """Menu toggle handler: show/hide the time marker everywhere."""
         self.show_time_marker = bool(checked)
@@ -224,7 +232,10 @@ class WindowLifecycle:
 
     def on_save_clicked(self) -> None:
         """Save project data, tracking data, and masks."""
-        if not hasattr(self, "folder_list") or not self.folder_list:
+        if (
+            not getattr(self, "folder_list", None)
+            or getattr(self, "track_df", None) is None
+        ):
             LOG.warning("Please first load CSV file and select folder")
             show_folder_warning(self)
             return
@@ -248,9 +259,7 @@ class WindowLifecycle:
             save_project_state(self)
             if self.tracking_format == "tTt":
                 if getattr(self, "clt_parser", None) is None:
-                    self.clt_parser = CLTParser(
-                        getattr(self, "xml_path", None)
-                    )
+                    self.clt_parser = clt_parser_for(self)
                     self.clt_parser.folder_exp = self.tracking_path
                 self.clt_parser.export_quantifications_to_clt(
                     df=self.filtered_df,

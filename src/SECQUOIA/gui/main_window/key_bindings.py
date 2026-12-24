@@ -218,6 +218,10 @@ class KeyBindings:
             _guard_if_typing(lambda: self.action_tracking_bar.trigger()),
         )
         add_hotkey_both(
+            "Shift+U",
+            _guard_if_typing(lambda: self.action_reload_tracking.trigger()),
+        )
+        add_hotkey_both(
             "Shift+H",
             _guard_if_typing(lambda: show_current_outlier_parameters(self)),
         )

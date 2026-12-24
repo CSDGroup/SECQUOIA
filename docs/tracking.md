@@ -33,3 +33,7 @@ Two Tree-IDs can be fused at the current time point. Click `Fuse tree` to open t
 ![Fuse tree dialog](images/tracking-fuse-tree.png)
 
 An initially empty window appears, where the user can select the Tree-IDs for fusion. By pressing `Ctrl + right-clicking` on a mask with an assigned Tree-ID, that Tree-ID is added to the Fuse Tree window. After selecting both Tree-IDs to be fused, click `Fuse`. Both original trees are merged into a new Tree-ID, and the old Tree-IDs are deleted. The new fused Tree-ID is added to the end of the Tree-ID list.
+
+## Reload tracking for one position
+
+To update the current tracking data with newly corrected tracking files for a position, use `View → Tracking → Reload tracking for pNNNN` (`Ctrl+Shift+U`). SECQUOIA loads the tracking of the current position again, quantifies it with the currently loaded settings, and saves the results for the current position only.

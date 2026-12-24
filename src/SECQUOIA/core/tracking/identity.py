@@ -14,17 +14,32 @@ from SECQUOIA.core.tracking.numbering import _safe_num
 LOG = logging.getLogger(__name__)
 
 
-def _next_ident_like(s: str, all_ids: pd.Series) -> str:
-    """Return the next free Identification sharing."""
+def _highest_number_on_disk(main_window) -> int:
+    """Highest tree number in the position's .clt files, 0 if none."""
+    parser = getattr(main_window, "clt_parser", None)
+    if parser is None or main_window.tracking_format != "tTt":
+        return 0
+    parser._index_existing_clt_files()
+    position = _get_position_number(main_window)
+    return max(
+        (
+            parser.cell_number(path, position) or 0
+            for path in parser.clt_paths_by_ident.values()
+        ),
+        default=0,
+    )
+
+
+def _next_ident_like(s: str, all_ids: pd.Series, taken: int = 0) -> str:
+    """Return the next free Identification sharing, above number ``taken``."""
     m = re.match(r"^(.*?-.*?-)(\d+)$", str(s).strip())
     if not m:
-        base, width, start = s + "-", 3, 0
+        base, width = s + "-", 3
     else:
         base = m.group(1)
         width = len(m.group(2))
-        start = 0
 
-    max_num = start
+    max_num = taken
     for val in all_ids.dropna().astype(str):
         mm = re.match(rf"^({re.escape(base)})(\d+)$", val.strip())
         if not mm:
@@ -36,17 +51,16 @@ def _next_ident_like(s: str, all_ids: pd.Series) -> str:
     return f"{base}{max_num + 1:0{width}d}"
 
 
-def _first_identification(main_window) -> str:
+def _first_identification(main_window, number: int = 1) -> str:
     """Build a position's first Identification, e.g. ``EXP-p0002-001``."""
     base = getattr(main_window, "experiment_name", "").strip().rstrip("-")
     position_number = _get_position_number(main_window)
-    return f"{base}-p{int(position_number):04d}-001"
+    return f"{base}-p{int(position_number):04d}-{number:03d}"
 
 
 def _next_identification_after(
-    ids_series: pd.Series | None,
+    ids_series: pd.Series | None, taken: int = 0
 ) -> tuple[str, int] | None:
-    """Return ``(next Identification, its numeric suffix)`` or None."""
     if ids_series is None or ids_series.dropna().empty:
         LOG.warning(
             "[New ID] 'Identification' column missing or empty; cannot infer base."
@@ -64,7 +78,7 @@ def _next_identification_after(
     base_prefix = match.group(1)
     width = len(match.group(2))
 
-    highest = 0
+    highest = taken
     for value in ids_series.dropna().astype(str):
         numbered = re.match(
             rf"^({re.escape(base_prefix)})(\d+)$", value.strip()
@@ -100,10 +114,10 @@ def _track_id_for_ident(
 
 
 def _new_lineage_identity(
-    df: pd.DataFrame, source_ident: str
+    df: pd.DataFrame, source_ident: str, taken: int = 0
 ) -> tuple[str, int]:
     """Next free Identification derived from ``source_ident``, and its track_id."""
-    new_ident = _next_ident_like(source_ident, df["Identification"])
+    new_ident = _next_ident_like(source_ident, df["Identification"], taken)
 
     new_track_id = None
     match = re.search(r"-(\d+)$", new_ident)

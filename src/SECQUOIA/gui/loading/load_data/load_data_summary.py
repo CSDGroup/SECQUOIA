@@ -6,6 +6,8 @@ import os
 
 from qtpy.QtCore import Qt
 
+from SECQUOIA.core.tracking.clt_io import UNITS_UM
+
 __all__ = ["_update_summary"]
 
 
@@ -42,6 +44,11 @@ def _summary_tracking_info(main_window):
     tpath = getattr(main_window, "tracking_path", None)
     tpath_disp = os.path.basename(tpath) if tpath else "(not selected)"
     return f"{tformat} &mdash; {tpath_disp}"
+
+
+def _summary_tracking_units(main_window):
+    """The selected tTt tracking units."""
+    return getattr(main_window, "tracking_units", None) or UNITS_UM
 
 
 def _summary_time_range(main_window):
@@ -134,6 +141,7 @@ def _update_summary(main_window):
         ("Experiment folder", _summary_folder(main_window)),
         ("Image format", _summary_image_format(main_window)),
         ("Tracking information", _summary_tracking_info(main_window)),
+        ("Tracking units", _summary_tracking_units(main_window)),
         ("Time point range", _summary_time_range(main_window)),
         ("Time [s] between time points", _summary_dt(main_window)),
         ("Channels", _summary_channels(main_window)),
@@ -159,6 +167,13 @@ def _update_summary(main_window):
             _summary_positions(main_window),
         ),
     ]
+
+    tformat = (
+        getattr(main_window, "tracking_format", None)
+        or main_window.tracking_format_combo.currentText()
+    )
+    if tformat != "tTt":
+        rows = [r for r in rows if r[0] != "Tracking units"]
 
     rows_html = "\n".join(
         f"  <b>{label}:</b> {value}<br>" for label, value in rows

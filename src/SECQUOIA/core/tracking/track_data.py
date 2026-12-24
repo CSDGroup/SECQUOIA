@@ -35,7 +35,7 @@ from SECQUOIA.core.segmentation.mask_selection import (
     rebuild_segmentation_layer_index,
     set_active_layers_from_header_buttons,
 )
-from SECQUOIA.core.tracking.clt_io import CLTParser
+from SECQUOIA.core.tracking.clt_io import CLTParser, clt_parser_for
 from SECQUOIA.core.tracking.numbering import _binary_tracknumbers
 from SECQUOIA.gui.curation_tree import update_list
 from SECQUOIA.utils.io_reload import read_with_reload
@@ -53,6 +53,7 @@ LOG = logging.getLogger(__name__)
 
 __all__ = [
     "BTRACK_MISSING_MESSAGE",
+    "DuplicateTrackingError",
     "apply_derived_features",
     "assign_track_numbers",
     "btrack_is_available",
@@ -60,6 +61,7 @@ __all__ = [
     "ctc_to_long",
     "filter_track_df_to_selected",
     "import_btrack",
+    "load_position_tracking",
     "load_tracks_from_folder",
     "load_ultrack_with_tracknumber",
     "recompute_derived_for_row",
@@ -231,87 +233,124 @@ def _refresh_filtered_df(main_window, position=None) -> None:
         main_window.filtered_df = df[df["Position"] == position].copy()
 
 
-def _load_tracking_data(main_window) -> None:
-    """Load tracking data and validate that the required columns are present."""
-    if (
-        main_window.tracking_format == "CTC"
-        or main_window.tracking_format == "btrack"
-        or main_window.tracking_format == "Ultrack"
-    ):
-        if not os.path.isdir(main_window.tracking_path):
-            raise ValueError(
-                f"CTC or btrack or Ultrack: tracking_path is not a directory: {main_window.tracking_path}"
-            )
+_REQUIRED_TRACK_COLUMNS = [
+    "track_id",
+    "x",
+    "y",
+    "t",
+    "Position",
+    "TrackNumber",
+]
+_FOLDER_FORMATS = ("CTC", "btrack", "Ultrack")
+_POSITION_FOLDER_RE = re.compile(r"_p(\d+)$")
 
-        main_window.track_df = collect_positions_to_track_df_parallel(
-            main_window.tracking_path,
-            tracking_format=main_window.tracking_format,
+
+class DuplicateTrackingError(ValueError):
+    """Several tracking files or folders hold the same cells of a position."""
+
+    def __init__(self, groups: list[list[str]]):
+        super().__init__("; ".join(", ".join(g) for g in groups))
+        self.groups = groups
+
+
+def _standardize_track_df(main_window, df: pd.DataFrame) -> pd.DataFrame:
+    """Bring freshly read tracking rows into the shape SECQUOIA works with."""
+    if main_window.tracking_format == "tTt":
+        df["Identification"] = df["Identification"].str.replace(
+            r"^(.*)_(p\d{4}-\d{3})$", r"\1-\2", regex=True
         )
-        required_parameters = [
-            "track_id",
-            "x",
-            "y",
-            "t",
-            "Position",
-            "TrackNumber",
-        ]
-        missing_parameters = [
-            p
-            for p in required_parameters
-            if p not in main_window.track_df.columns
-        ]
-
-        if missing_parameters:
-            LOG.error("Missing parameters: %s", ", ".join(missing_parameters))
-            return
-
-        LOG.debug("All required parameters are present.")
-
-        main_window.track_df = main_window.track_df[
-            [
-                p
-                for p in required_parameters
-                if p in main_window.track_df.columns
-            ]
-        ]
-        main_window.track_df.rename(
-            columns={"x": "XMorphology", "y": "YMorphology"}, inplace=True
+    else:
+        missing = [c for c in _REQUIRED_TRACK_COLUMNS if c not in df.columns]
+        if missing:
+            raise ValueError(f"Missing tracking columns: {', '.join(missing)}")
+        df = df[_REQUIRED_TRACK_COLUMNS].rename(
+            columns={"x": "XMorphology", "y": "YMorphology"}
         )
-
-        main_window.track_df["Identification"] = main_window.track_df.apply(
+        df["Identification"] = df.apply(
             lambda row: (
                 f"{main_window.experiment_name}-p{int(row['Position']):04d}-{int(row['track_id']):03d}"
-                if pd.notnull(row["track_id"]) and not pd.isna(row["track_id"])
+                if pd.notnull(row["track_id"])
                 else None
             ),
             axis=1,
         )
-        main_window.track_df["TrackNumber"] = main_window.track_df[
-            "TrackNumber"
-        ].astype(float)
-        main_window.threshold = 10
+    df["TrackNumber"] = df["TrackNumber"].astype(float)
+    return df
 
+
+def _load_tracking_data(main_window) -> None:
+    """Load tracking data and validate that the required columns are present."""
+    if main_window.tracking_format in _FOLDER_FORMATS:
+        if not os.path.isdir(main_window.tracking_path):
+            raise ValueError(
+                f"CTC or btrack or Ultrack: tracking_path is not a directory: {main_window.tracking_path}"
+            )
+        df = collect_positions_to_track_df_parallel(
+            main_window.tracking_path,
+            tracking_format=main_window.tracking_format,
+        )
     elif main_window.tracking_format == "tTt":
-        main_window.clt_parser = CLTParser(main_window.xml_path)
-
-        main_window.track_df = main_window.clt_parser.load_folder(
+        main_window.clt_parser = clt_parser_for(main_window)
+        df = main_window.clt_parser.load_folder(
             folder_exp=main_window.tracking_path,
             folder_seg="",
             cp_tracking=bool(main_window.cp_tracking),
             progress_fun=None,
             dry_run=True,
         )
-        main_window.track_df["Identification"] = main_window.track_df[
-            "Identification"
-        ].str.replace(r"^(.*)_(p\d{4}-\d{3})$", r"\1-\2", regex=True)
-        main_window.track_df["TrackNumber"] = main_window.track_df[
-            "TrackNumber"
-        ].astype(float)
-        main_window.threshold = 10
     else:
         raise ValueError(
             f"Unsupported tracking format {main_window.tracking_format}"
         )
+    main_window.track_df = _standardize_track_df(main_window, df)
+    main_window.threshold = 10
+
+
+def load_position_tracking(main_window, position: int) -> pd.DataFrame:
+    """Read the tracking files of one position again, shaped like the first load."""
+    root = main_window.tracking_path
+    fmt = main_window.tracking_format
+    if fmt == "tTt":
+        parser = clt_parser_for(main_window)
+        df = parser.load_folder(
+            root,
+            "",
+            bool(getattr(main_window, "cp_tracking", False)),
+            dry_run=True,
+            position=position,
+        )
+        by_cell = defaultdict(list)
+        for path in parser.clt_paths:
+            by_cell[CLTParser.cell_number(path, position)].append(
+                os.path.relpath(path, root)
+            )
+        dupes = [sorted(v) for v in by_cell.values() if len(v) > 1]
+        read = set(df["Identification"])
+        unreadable = [
+            os.path.relpath(p, root)
+            for p in parser.clt_paths
+            if parser._identification_from_path(p) not in read
+        ]
+        if unreadable and not dupes:
+            raise ValueError(
+                f"No tracking points in: {', '.join(sorted(unreadable))}"
+            )
+    elif fmt in _FOLDER_FORMATS:
+        subs = [s for s, p in _position_subfolders(root) if p == position]
+        dupes = [sorted(s.name for s in subs)] if len(subs) > 1 else []
+        df = pd.DataFrame()
+        if len(subs) == 1:
+            df = _read_position_folder(subs[0], fmt)
+            df["Position"] = position
+    else:
+        raise ValueError(f"Unsupported tracking format {fmt}")
+
+    if dupes:
+        raise DuplicateTrackingError(dupes)
+    if df.empty:
+        return df
+    df = df[df["Position"] == position].copy()
+    return _standardize_track_df(main_window, df) if not df.empty else df
 
 
 def ctc_to_long(folder: str) -> pd.DataFrame:
@@ -410,6 +449,27 @@ def ctc_to_long(folder: str) -> pd.DataFrame:
     return out
 
 
+def _position_subfolders(parent_folder: str) -> list[tuple[Path, int]]:
+    """Subfolders of `parent_folder` named ``…_p<number>``, with that number."""
+    subs = []
+    for sub in Path(parent_folder).iterdir():
+        m = _POSITION_FOLDER_RE.search(sub.name)
+        if sub.is_dir() and m:
+            subs.append((sub, int(m.group(1))))
+    return subs
+
+
+def _read_position_folder(
+    sub: Path, tracking_format: str, obj_type: str = "obj_type_1"
+) -> pd.DataFrame:
+    """Read one position folder of CTC, Ultrack or btrack results."""
+    if tracking_format == "CTC":
+        return ctc_to_long(str(sub))
+    if tracking_format == "Ultrack":
+        return load_ultrack_with_tracknumber(str(sub))
+    return tracks_to_dataframe(load_tracks_from_folder(sub, obj_type=obj_type))
+
+
 def collect_positions_to_track_df_parallel(
     parent_folder: str,
     tracking_format: str,
@@ -417,32 +477,16 @@ def collect_positions_to_track_df_parallel(
     obj_type: str = "obj_type_1",
 ) -> pd.DataFrame:
     """Load every position folder in parallel and concatenate them into one track_df."""
-    parent = Path(parent_folder)
-    pos_re = re.compile(r"_p(\d+)$")
-
-    subs = []
-    for sub in parent.iterdir():
-        if sub.is_dir():
-            m = pos_re.search(sub.name)
-            if m:
-                subs.append((sub, int(m.group(1))))
 
     def run_one(item: tuple[Path, int]) -> pd.DataFrame:
         sub, position = item
-
-        if tracking_format == "CTC":
-            df = ctc_to_long(str(sub))
-        elif tracking_format == "Ultrack":
-            df = load_ultrack_with_tracknumber(str(sub))
-        else:
-            tracks = load_tracks_from_folder(sub, obj_type=obj_type)
-            df = tracks_to_dataframe(tracks)
-
+        df = _read_position_folder(sub, tracking_format, obj_type)
         df["Position"] = position
         return df
 
+    subs = sorted(_position_subfolders(parent_folder), key=lambda x: x[1])
     with ThreadPoolExecutor(max_workers=workers) as ex:
-        dfs = list(ex.map(run_one, sorted(subs, key=lambda x: x[1])))
+        dfs = list(ex.map(run_one, subs))
 
     dfs = [d for d in dfs if d is not None and not d.empty]
     return pd.concat(dfs, ignore_index=True) if dfs else pd.DataFrame()

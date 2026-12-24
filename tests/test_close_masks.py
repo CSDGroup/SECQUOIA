@@ -1296,12 +1296,23 @@ def test_both_position_switch_paths_repeat_the_detection():
 
     from SECQUOIA.gui import position_navigation
 
-    source = inspect.getsource(position_navigation)
+    def source(fn):
+        return inspect.getsource(fn)
 
-    assert source.count("replay_close_mask_detection(main_window, pack)") == 2
+    assert "replay_close_mask_detection(main_window, pack)" in source(
+        position_navigation._rerun_outlier_rules
+    )
+    assert "_rerun_outlier_rules(main_window)" in source(
+        position_navigation.load_position
+    )
+    assert "_rerun_outlier_rules(main_window)" in source(
+        position_navigation._refresh_position_view
+    )
+    assert "_refresh_position_view(main_window)" in source(
+        position_navigation.switch_to_position_with_progress
+    )
 
 
-# The layout of the Close masks tab
 def shown_close_tab(close_window, qtbot):
     close_window.resize(760, 420)
     close_window.show()

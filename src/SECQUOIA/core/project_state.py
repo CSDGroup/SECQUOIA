@@ -15,7 +15,7 @@ from qtpy.QtWidgets import QLineEdit, QMessageBox
 
 from SECQUOIA.core.logging_setup import attach_experiment_log
 from SECQUOIA.core.tatexp_xml import extract_channel_comments_from_xml
-from SECQUOIA.core.tracking.clt_io import CLTParser
+from SECQUOIA.core.tracking.clt_io import UNITS_UM, clt_parser_for
 from SECQUOIA.utils.io_reload import dump_json_with_reload, to_csv_with_reload
 from SECQUOIA.utils.paths import project_analysis_dir
 from SECQUOIA.utils.positions import position_number_at_current_index
@@ -252,6 +252,7 @@ def save_project_state(main_window) -> None:
         ),
         "loading_format": getattr(main_window, "loading_format", None),
         "cp_tracking": getattr(main_window, "cp_tracking", False),
+        "tracking_units": getattr(main_window, "tracking_units", UNITS_UM),
         # Paths
         "tracking_path": getattr(main_window, "tracking_path", None),
         "segmentation_paths": list(
@@ -388,14 +389,19 @@ def _restore_clt_parser(main_window) -> None:
     xml_path = None
     if exp_folder and os.path.isdir(exp_folder):
         candidates = sorted(
-            glob.glob(os.path.join(exp_folder, "*_TATexp.xml"))
+            glob.glob(os.path.join(glob.escape(exp_folder), "*_TATexp.xml"))
         )
         xml_path = candidates[0] if candidates else None
     main_window.xml_path = xml_path
     main_window.channel_comment_map = extract_channel_comments_from_xml(
         xml_path
     )
-    main_window.clt_parser = CLTParser(xml_path)
+    try:
+        main_window.clt_parser = clt_parser_for(main_window)
+    except (OSError, ValueError) as e:
+        LOG.warning("%s: %s", xml_path, e)
+        main_window.xml_path = None
+        main_window.clt_parser = clt_parser_for(main_window)
     main_window.clt_parser.folder_exp = getattr(
         main_window, "tracking_path", None
     )
@@ -477,6 +483,7 @@ def load_project_state(main_window, json_path=None) -> bool:
     ):
         setattr(main_window, "folder" if k == "experiment_root" else k, s[k])
 
+    main_window.tracking_units = s.get("tracking_units") or UNITS_UM
     main_window.channel_comment_map = {}
     if main_window.tracking_format == "tTt":
         _restore_clt_parser(main_window)
@@ -515,4 +522,15 @@ def load_project_state(main_window, json_path=None) -> bool:
 
     main_window.project_state_path = p
     attach_experiment_log(getattr(main_window, "folder", None))
+    if (
+        main_window.tracking_format == "tTt"
+        and main_window.clt_parser.lacks_tat
+    ):
+        QMessageBox.warning(
+            main_window,
+            "TATexp.xml missing or unreadable",
+            "The TATexp.xml is missing or can't be read.\n\n"
+            "Your work is saved in the project, but the .clt files are not "
+            "updated until you add it and reopen the project.",
+        )
     return True

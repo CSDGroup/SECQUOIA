@@ -67,22 +67,28 @@ def t_rebase_offset(main_window) -> int:
 ORIGINAL_T_COLUMN = "original_t"
 
 
-def rebase_track_df_to_t_range(main_window) -> None:
-    """Keep the ``track_df`` rows of the selected time range and rebase ``t`` to 0."""
-    df = getattr(main_window, "track_df", None)
-    if df is None or "t" not in df.columns:
-        return
-    t_file_min, t_file_max, _, _ = current_t_range(main_window)
-
+def rebase_df_to_t_range(
+    df: pd.DataFrame, t_file_min: int, t_file_max: int
+) -> pd.DataFrame:
+    """Rows of `df` in the 1-based file range, with ``t`` rebased to 0."""
     if ORIGINAL_T_COLUMN in df.columns:
         original = pd.to_numeric(df[ORIGINAL_T_COLUMN], errors="coerce")
     else:
         original = df["t"] + 1
     keep = (original >= t_file_min) & (original <= t_file_max)
 
-    df = df[keep].drop(columns=[ORIGINAL_T_COLUMN], errors="ignore").copy()
-    df["t"] = (original[keep] - t_file_min).astype(df["t"].dtype)
-    main_window.track_df = df
+    out = df[keep].drop(columns=[ORIGINAL_T_COLUMN], errors="ignore").copy()
+    out["t"] = (original[keep] - t_file_min).astype(df["t"].dtype)
+    return out
+
+
+def rebase_track_df_to_t_range(main_window) -> None:
+    """Keep the ``track_df`` rows of the selected time range and rebase ``t`` to 0."""
+    df = getattr(main_window, "track_df", None)
+    if df is None or "t" not in df.columns:
+        return
+    t_file_min, t_file_max, _, _ = current_t_range(main_window)
+    main_window.track_df = rebase_df_to_t_range(df, t_file_min, t_file_max)
 
 
 def with_original_t(main_window, df: pd.DataFrame) -> pd.DataFrame:

@@ -27,6 +27,7 @@ from qtpy.QtWidgets import (
 )
 
 from SECQUOIA.config import TOOLTIPSTEXT
+from SECQUOIA.core.tracking.clt_io import UNITS_CHOICES, UNITS_UM
 from SECQUOIA.gui.common.ui_utils import (
     add_progress_bar,
     dpi_icon_size,
@@ -53,6 +54,8 @@ from SECQUOIA.gui.loading.experiment_paths import (
 from SECQUOIA.gui.loading.load_data.load_data_handlers import (
     _on_load_data_clicked,
     _on_run_clicked,
+    _on_tracking_units_changed,
+    _require_new_load,
 )
 from SECQUOIA.gui.loading.load_data.load_data_signals import reconnect
 from SECQUOIA.gui.loading.load_data.load_data_summary import _update_summary
@@ -83,6 +86,21 @@ def _set_btn_icon(btn, name, **icon_kw):
 
 
 # Tracking Tab
+def _select_path(main_window, select, *args) -> None:
+    """Run a folder picker; another folder must be loaded before RUN."""
+
+    def paths():
+        return tuple(
+            getattr(main_window, name, None)
+            for name in ("folder", "tracking_path")
+        )
+
+    before = paths()
+    select(main_window, *args)
+    if paths() != before:
+        _require_new_load(main_window)
+
+
 def build_tracking_tab(main_window, UiSize):
     """Build the tracking setup tab for experiment and tracking inputs."""
     tab = QWidget()
@@ -162,7 +180,7 @@ def build_tracking_tab(main_window, UiSize):
         )
 
     main_window.folder_button.clicked.connect(
-        partial(_select_experiment_folder, main_window)
+        partial(_select_path, main_window, _select_experiment_folder)
     )
 
     _install_experiment_mount_menu(main_window.folder_button, main_window)
@@ -227,6 +245,31 @@ def build_tracking_tab(main_window, UiSize):
     h.addStretch()
     form.addRow("Tracking format:", row)
 
+    units_row = QWidget()
+    u_h = QHBoxLayout(units_row)
+    u_h.setContentsMargins(0, 0, 0, 0)
+    u_h.setSpacing(8)
+    combo = reuse_widget(main_window, "tracking_units_combo", QComboBox)
+    if combo.count() == 0:
+        combo.addItems(list(UNITS_CHOICES))
+        combo.setToolTip(TOOLTIPSTEXT.TRACKING_UNITS)
+    combo.blockSignals(True)
+    combo.setCurrentText(UNITS_UM)  # not the units of an open project
+    combo.blockSignals(False)
+    set_fixed_width(combo, UiSize.select_w)
+    use_readable_combo_popup_on_macos(combo)
+    u_h.addWidget(combo, 0)
+    main_window.tracking_units_note = QLabel("")
+    u_h.addWidget(main_window.tracking_units_note, 0)
+    u_h.addStretch()
+    form.addRow("Tracking units:", units_row)
+    units_label = form.labelForField(units_row)
+    reconnect(
+        combo,
+        "currentTextChanged",
+        partial(_on_tracking_units_changed, main_window),
+    )
+
     # Format-specific selector
     main_window.tracking_selector_row = QWidget()
     ts_h = QHBoxLayout(main_window.tracking_selector_row)
@@ -261,8 +304,11 @@ def build_tracking_tab(main_window, UiSize):
         """Configure tracking controls for the selected tracking format."""
         # Will be included in the future
         # main_window.cp_tracking_chk.setVisible(fmt == "tTt")
+        _require_new_load(main_window)
         main_window.tracking_path = None
         main_window.tracking_button.setText("Select")
+        units_row.setVisible(fmt == "tTt")
+        units_label.setVisible(fmt == "tTt")
 
         dialog_fmt = fmt if fmt in _TRACKING_SELECTOR_LABELS else "tTt"
         selector_label = _TRACKING_SELECTOR_LABELS.get(fmt, "tTtWorkFolder:")
@@ -273,8 +319,9 @@ def build_tracking_tab(main_window, UiSize):
             main_window.tracking_button,
             "clicked",
             partial(
-                _select_tracking_folder,
+                _select_path,
                 main_window,
+                _select_tracking_folder,
                 dialog_fmt,
                 f"Select {dialog_fmt} folder",
             ),
@@ -302,8 +349,8 @@ def build_tracking_tab(main_window, UiSize):
             main_window.tracking_format_combo.currentText()
         )
 
-    main_window.tracking_format_combo.currentTextChanged.connect(
-        _on_fmt_change
+    reconnect(
+        main_window.tracking_format_combo, "currentTextChanged", _on_fmt_change
     )
     _on_fmt_change(main_window.tracking_format_combo.currentText())
 

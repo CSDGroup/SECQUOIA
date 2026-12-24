@@ -1,4 +1,4 @@
-"""Pure geometry and data-shaping helpers for the lineage tree."""
+"""Pure geometry and data shaping helpers for the lineage tree."""
 
 from __future__ import annotations
 
@@ -348,12 +348,22 @@ def build_value_map(
     track_col: str = "TrackNumber",
     time_col: str = "t",
 ) -> dict[int, dict[float, float]]:
-    """Map ``{track: {time: value}}`` for one feature column."""
+    """Map ``{track: {time: value}}`` for one feature column.
+
+    A frame where no cell has a value was not acquired (staggered
+    acquisition): it holds the last acquired value, which daughters take
+    over from their parent. A missing value on an acquired frame is a gap.
+    """
     out: dict[int, dict[float, float]] = {}
     if column not in df_ident.columns:
         return out
 
-    for tn, g in df_ident.groupby(track_col):
+    all_values = pd.to_numeric(df_ident[column], errors="coerce")
+    all_times = pd.to_numeric(df_ident[time_col], errors="coerce")
+    acquired = set(all_times[all_values.notna()].astype(float))
+    held_at_end: dict[int, float] = {}
+
+    for tn, g in df_ident.sort_values(time_col).groupby(track_col):
         times = pd.to_numeric(g[time_col], errors="coerce").to_numpy(
             dtype=float
         )
@@ -361,15 +371,21 @@ def build_value_map(
             dtype=float
         )
         allowed = valid_times.get(int(tn)) if valid_times else None
+        held = held_at_end.get(parent(int(tn)), np.nan)
 
         keep: dict[float, float] = {}
         for tt, vv in zip(times, values, strict=False):
-            if not np.isfinite(tt) or not np.isfinite(vv):
+            if not np.isfinite(tt):
+                continue
+            if np.isfinite(vv) or float(tt) in acquired:
+                held = vv
+            if not np.isfinite(held):
                 continue
             if allowed is not None and float(tt) not in allowed:
                 continue
-            keep[float(tt)] = float(vv)
+            keep[float(tt)] = float(held)
         out[int(tn)] = keep
+        held_at_end[int(tn)] = held
     return out
 
 
@@ -393,7 +409,6 @@ def normalize(value: float, vmin: float, vmax: float) -> float:
     return 0.0 if a < 0 else (1.0 if a > 1 else a)
 
 
-# Also used as the gate deciding whether heatmap mode is offered at all.
 _FEATURE_CH_M_RE = re.compile(
     r"^(?P<feat>[A-Za-z0-9_]+)Ch(?P<ch>\d+)M(?P<m>\d+)$", re.IGNORECASE
 )

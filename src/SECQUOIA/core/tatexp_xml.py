@@ -124,19 +124,27 @@ class TATParser:
 
     @classmethod
     def from_xml(cls, path: str | bytes | os.PathLike[str]) -> TATParser:
-        """Create a parser from a TATexp.xml metadata file."""
+        """Create a parser from a TATexp.xml metadata file.
+
+        Raises ValueError, worded for the user, if it can't be used.
+        """
         self = cls()
-        root = ET.parse(path).getroot()
+        try:
+            root = ET.parse(path).getroot()
+        except ET.ParseError as e:
+            raise ValueError("The TATexp.xml is damaged or empty.") from e
         if root.tag != "TATSettings":
-            raise ValueError("Not a TATexp.xml (root must be <TATSettings>).")
+            raise ValueError("The TATexp.xml is not a valid TATexp file.")
 
         # 1) Required: MicrometerPerPixel
         um_node = root.find("./MicrometerPerPixel")
         try:
             self.um_per_px = float(um_node.attrib["value"])
+            if not self.um_per_px > 0:
+                raise ValueError(self.um_per_px)
         except (AttributeError, KeyError, ValueError, TypeError) as e:
             raise ValueError(
-                "MicrometerPerPixel@value must be a valid float."
+                "The TATexp.xml has no valid micrometre-per-pixel value."
             ) from e
 
         # 2) WavelengthData (required width/height consistency + names)
@@ -144,9 +152,7 @@ class TATParser:
             ".//WavelengthData/WavelengthInformation/WLInfo"
         )
         if not wl_infos:
-            raise ValueError(
-                "WavelengthData/WavelengthInformation/WLInfo nodes are required."
-            )
+            raise ValueError("The TATexp.xml has no channels.")
 
         self.wavelengths = []
         widths, heights = set(), set()
@@ -163,13 +169,15 @@ class TATParser:
                 h = int(float(wl.attrib["height"]))
             except (KeyError, ValueError, TypeError) as e:
                 raise ValueError(
-                    "Each WLInfo must contain numeric 'width' and 'height'."
+                    "A channel in the TATexp.xml has no image size."
                 ) from e
             widths.add(w)
             heights.add(h)
 
         if len(widths) != 1 or len(heights) != 1:
-            raise ValueError("All channels must share identical width/height.")
+            raise ValueError(
+                "The channels in the TATexp.xml have different image sizes."
+            )
         self.width = widths.pop()
         self.height = heights.pop()
         self.channel_count = len(self.wavelengths)
@@ -194,9 +202,7 @@ class TATParser:
             self.pos_map[idx] = (posX, posY)
 
         if not self.pos_map:
-            raise ValueError(
-                "No valid PositionData entries with index/posX/posY found."
-            )
+            raise ValueError("The TATexp.xml has no position coordinates.")
 
         self._build_rectangles()
 
