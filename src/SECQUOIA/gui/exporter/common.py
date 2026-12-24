@@ -12,6 +12,7 @@ from matplotlib import font_manager
 from PIL import ImageFont
 from qtpy.QtCore import (
     QEvent,
+    QObject,
     Qt,
     QUrl,
     Signal,
@@ -20,6 +21,7 @@ from qtpy.QtGui import (
     QDesktopServices,
 )
 from qtpy.QtWidgets import (
+    QApplication,
     QComboBox,
     QDoubleSpinBox,
     QFrame,
@@ -37,6 +39,21 @@ from SECQUOIA.config import EXPORT
 from SECQUOIA.gui.common.ui_utils import is_widget_alive
 
 LOG = logging.getLogger(__name__)
+
+
+class WheelGuard(QObject):
+    """Makes the mouse wheel scroll instead of changing values."""
+
+    def __init__(self, scroll):
+        super().__init__(scroll)
+        self._scroll = scroll
+
+    def eventFilter(self, obj, event):
+        """Hand wheel events over a control to the scroll area."""
+        if event.type() == QEvent.Wheel:
+            QApplication.sendEvent(self._scroll.viewport(), event)
+            return True
+        return False
 
 
 class CheckCombo(QComboBox):
