@@ -6,7 +6,6 @@
 [![Python Version](https://img.shields.io/badge/python-3.10%20%7C%203.11%20%7C%203.12%20%7C%203.13-green)](https://python.org)
 [![tests](https://github.com/CSDGroup/SECQUOIA/actions/workflows/test_and_deploy.yml/badge.svg)](https://github.com/CSDGroup/SECQUOIA/actions/workflows/test_and_deploy.yml)
 [![codecov](https://codecov.io/gh/CSDGroup/SECQUOIA/graph/badge.svg?token=31LKUWNL1A)](https://codecov.io/gh/CSDGroup/SECQUOIA)
-[![DOI](https://img.shields.io/badge/DOI-10.1016%2Fj.softx.2026.103338-blue)](https://doi.org/10.1016/j.softx.2026.103338)
 [![Copier](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/copier-org/copier/master/img/badge/badge-grayscale-inverted-border-purple.json)](https://github.com/copier-org/copier)
 
 **SECQUOIA** (**SE**gmentation, **C**uration, **QU**antification, and **O**utlier detection for **I**maging **A**nalysis) is a graphical user interface (GUI) for quantifying time lapse imaging datasets. It combines the following steps in one tool:
